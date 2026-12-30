@@ -4,7 +4,7 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Electronics Engineering Assistant</title>
-  <link rel="stylesheet" href="/static/style.css?v=14" />
+  <link rel="stylesheet" href="/static/style.css?v=16" />
 </head>
 <body>
 {% macro file_input(f) %}
@@ -76,9 +76,11 @@
                   data-zip-overwrite-prompt="{{ '1' if fn.zip_overwrite_prompt else '0' }}"
                   data-confirm-upload-prompt="{{ '1' if fn.confirm_upload_prompt else '0' }}"
                   data-missing-schematic-prompt="{{ '1' if fn.missing_schematic_prompt else '0' }}"
+                  data-missing-bom-csv-prompt="{{ '1' if fn.missing_bom_csv_prompt else '0' }}"
                   data-missing-draft-files-prompt="{{ '1' if fn.missing_draft_files_prompt else '0' }}"
                   data-discovery-prefill="{{ '1' if fn.discovery_prefill else '0' }}"
                   data-report-view-actions="{{ '1' if fn.report_view_actions else '0' }}"
+                  data-production-release-record="{{ '1' if fn.production_release_record else '0' }}"
                 >
                   <div class="script-row-inner">
                     <div class="script-title-group">
@@ -148,8 +150,8 @@
                             type="checkbox"
                             name="{{ f.name }}"
                             value="1"
-                            {% if f.default %}checked{% endif %}
                             {% if f.exclusive_group %}data-exclusive-group="{{ f.exclusive_group }}"{% endif %}
+                            {% if f.default %}checked{% endif %}
                           />
                           <span class="checkbox-label">{{ f.label }}</span>
                         </label>
@@ -197,8 +199,8 @@
                             type="checkbox"
                             name="{{ f.name }}"
                             value="1"
-                            {% if f.default %}checked{% endif %}
                             {% if f.exclusive_group %}data-exclusive-group="{{ f.exclusive_group }}"{% endif %}
+                            {% if f.default %}checked{% endif %}
                           />
                           <span class="checkbox-label">{{ f.label }}</span>
                         </label>
@@ -297,12 +299,31 @@
                     </div>
                     {% endif %}
 
+                    {% if fn.missing_bom_csv_prompt %}
+                    <div class="missing-bom-csv-prompt" hidden>
+                      <p class="missing-bom-csv-msg">BOM CSV has not been created.</p>
+                      <div class="missing-bom-csv-actions">
+                        <button type="button" class="run missing-bom-csv-proceed">Send Email without BOM CSV?</button>
+                        <button type="button" class="run missing-bom-csv-cancel">Cancel</button>
+                      </div>
+                    </div>
+                    {% endif %}
+
                     {% if fn.missing_draft_files_prompt %}
                     <div class="missing-draft-files-prompt" hidden>
                       <p class="missing-draft-files-msg">No _DRAFT fabrication or Pick &amp; Place zip was found. Send the email anyway?</p>
                       <div class="missing-draft-files-actions">
                         <button type="button" class="run missing-draft-files-proceed">Send anyway</button>
                         <button type="button" class="run missing-draft-files-cancel">Cancel</button>
+                      </div>
+                    </div>
+                    {% endif %}
+
+                    {% if fn.production_release_record %}
+                    <div class="production-release-add" hidden>
+                      <p class="production-release-add-msg">Some checks failed.</p>
+                      <div class="production-release-add-actions">
+                        <button type="button" class="run production-release-add-btn">Add Part and Revision to Fully Checked Database</button>
                       </div>
                     </div>
                     {% endif %}
@@ -344,20 +365,19 @@
           </div>
           <div class="cmd" id="global-cmd"></div>
           <pre class="stdout" id="global-stdout"></pre>
-          <div id="output-prompts"></div>
           <pre class="stderr" id="global-stderr"></pre>
+          <div id="output-prompts"></div>
         </div>
       </div>
     </section>
 
-    <aside class="panel recent-panel" id="recent-pn-panel" aria-label="Recent part numbers">
+    <aside class="panel recent-panel checked-panel" id="prod-checked-panel" aria-label="Production release checked">
       <header class="panel-head recent-head">
-        <h2>Recent</h2>
-        <button type="button" id="recent-clear" title="Clear list">clear</button>
+        <h2>Production Release Checked</h2>
       </header>
       <div class="panel-body">
-        <p class="recent-hint">15 most recent part numbers. Click to fill the part number field above.</p>
-        <ul id="recent-pn-list" class="recent-list"></ul>
+        <p class="recent-hint">50 most recent parts and the revision checked ready for production release. Click to fill the part number.</p>
+        <ul id="prod-checked-list" class="recent-list"></ul>
       </div>
     </aside>
     </div>
@@ -438,25 +458,11 @@
       }
     });
 
-    // ----- recent part numbers -----
-    const RECENT_KEY = "launcher.recent_part_numbers";
+    // ----- part number memory and production-release checked list -----
     const LAST_PN_KEY = "launcher.last_part_number";
-    const RECENT_LIMIT = 15;
     const PART_NUMBER_INPUT_NAMES = ["part_number", "old_part_number", "new_part_number"];
-    const recentList = document.getElementById("recent-pn-list");
-    const recentClearBtn = document.getElementById("recent-clear");
+    const checkedList = document.getElementById("prod-checked-list");
 
-    function loadRecents() {
-      try {
-        const raw = localStorage.getItem(RECENT_KEY);
-        return raw ? JSON.parse(raw) : [];
-      } catch {
-        return [];
-      }
-    }
-    function saveRecents(arr) {
-      localStorage.setItem(RECENT_KEY, JSON.stringify(arr.slice(-RECENT_LIMIT)));
-    }
     function saveLastPartNumber(value) {
       const v = (value || "").trim();
       if (!v) return;
@@ -465,30 +471,13 @@
     function getLastPartNumber() {
       const last = (localStorage.getItem(LAST_PN_KEY) || "").trim();
       if (last) return last;
-      const arr = loadRecents();
-      return arr.length ? arr[arr.length - 1] : "";
-    }
-    function partNumberSortKey(pn) {
-      const m = String(pn).trim().match(/^(\d+)-(\d+)-(\d+)$/);
-      if (!m) return [Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, pn];
-      return [parseInt(m[1], 10), parseInt(m[2], 10), parseInt(m[3], 10), pn];
-    }
-    function comparePartNumbers(a, b) {
-      const ka = partNumberSortKey(a);
-      const kb = partNumberSortKey(b);
-      for (let i = 0; i < 3; i++) {
-        if (ka[i] !== kb[i]) return ka[i] - kb[i];
+      try {
+        const raw = localStorage.getItem("launcher.recent_part_numbers");
+        const arr = raw ? JSON.parse(raw) : [];
+        return arr.length ? String(arr[arr.length - 1] || "").trim() : "";
+      } catch {
+        return "";
       }
-      return String(ka[3]).localeCompare(String(kb[3]));
-    }
-    function pushRecent(value) {
-      const v = (value || "").trim();
-      if (!v) return;
-      saveLastPartNumber(v);
-      const arr = loadRecents().filter((x) => x !== v);
-      arr.push(v);
-      saveRecents(arr);
-      renderRecents();
     }
     function fillAllPartNumberFields(value) {
       const v = (value || "").trim();
@@ -513,46 +502,147 @@
       const pnTrim = getPartNumberFromForm(formEl);
       if (!pnTrim) return;
       fillAllPartNumberFields(pnTrim);
-      pushRecent(pnTrim);
+      saveLastPartNumber(pnTrim);
     }
-    function renderRecents() {
-      let stored = loadRecents();
-      if (stored.length > RECENT_LIMIT) {
-        stored = stored.slice(-RECENT_LIMIT);
-        saveRecents(stored);
-      }
-      const arr = stored.slice().sort(comparePartNumbers);
-      recentList.innerHTML = "";
-      if (!arr.length) {
+    function renderProductionChecked(entries) {
+      if (!checkedList) return;
+      checkedList.innerHTML = "";
+      const rows = Array.isArray(entries) ? entries : [];
+      if (!rows.length) {
         const li = document.createElement("li");
         li.className = "recent-empty";
         li.textContent = "(none yet)";
-        recentList.appendChild(li);
+        checkedList.appendChild(li);
         return;
       }
-      for (const value of arr) {
+      for (const entry of rows) {
+        const partNumber = String(entry.part_number || "").trim();
+        const revision = String(entry.revision || "").trim();
+        if (!partNumber || !revision) continue;
         const li = document.createElement("li");
         const btn = document.createElement("button");
         btn.type = "button";
-        btn.className = "recent-item";
-        btn.textContent = value;
-        btn.title = `Use ${value}`;
+        btn.className = "recent-item checked-item";
+        const pn = document.createElement("span");
+        pn.className = "checked-pn";
+        pn.textContent = partNumber;
+        const rev = document.createElement("span");
+        rev.className = "checked-rev";
+        rev.textContent = revision;
+        btn.appendChild(pn);
+        btn.appendChild(rev);
+        const when = entry.checked_at ? `Checked ${entry.checked_at}` : "Checked";
+        btn.title = entry.bypassed
+          ? `${when}. Added with failed checks overridden.`
+          : when;
         btn.addEventListener("click", () => {
-          fillAllPartNumberFields(value);
-          pushRecent(value);
+          fillAllPartNumberFields(partNumber);
+          saveLastPartNumber(partNumber);
+          if (globalPartNumber) globalPartNumber.focus();
         });
         li.appendChild(btn);
-        recentList.appendChild(li);
+        checkedList.appendChild(li);
+      }
+      if (!checkedList.children.length) {
+        const li = document.createElement("li");
+        li.className = "recent-empty";
+        li.textContent = "(none yet)";
+        checkedList.appendChild(li);
       }
     }
-    recentClearBtn.addEventListener("click", () => {
-      if (confirm("Clear the recent part numbers list?")) {
-        localStorage.removeItem(RECENT_KEY);
-        localStorage.removeItem(LAST_PN_KEY);
-        renderRecents();
+    async function loadProductionChecked() {
+      if (!checkedList) return;
+      try {
+        const res = await fetch(
+          `/api/production-release-checked?workspace=${encodeURIComponent(workspaceSel.value)}`
+        );
+        const data = await res.json();
+        if (!data.ok) throw new Error(data.error || "Load failed");
+        renderProductionChecked(data.entries);
+      } catch {
+        checkedList.innerHTML = "";
+        const li = document.createElement("li");
+        li.className = "recent-empty";
+        li.textContent = "(could not load)";
+        checkedList.appendChild(li);
       }
+    }
+    async function addProductionReleaseChecked(partNumber, revision, bypassed) {
+      const res = await fetch("/api/production-release-checked", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          workspace: workspaceSel.value,
+          part_number: partNumber,
+          revision,
+          bypassed: !!bypassed,
+        }),
+      });
+      const data = await res.json();
+      if (!data.ok) throw new Error(data.error || "Save failed");
+      renderProductionChecked(data.entries);
+      return data;
+    }
+    function plainScriptLog(text) {
+      return String(text || "").replace(/\u001b\[[0-9;]*m/g, "");
+    }
+    function revisionFromProductionReport(text) {
+      const plain = plainScriptLog(text);
+      const pcba = plain.match(/=== PCBA:\s*\S+[\s\S]*?(?=\n=== |\s*$)/);
+      const block = pcba ? pcba[0] : plain;
+      const working = block.match(/Working rev:\s+number=(\S+)/);
+      if (working && working[1] && working[1] !== "(none)" && working[1] !== "<none>") {
+        return working[1];
+      }
+      const checkedIn = block.match(/Checked-in rev:\s+number=(\S+)/);
+      if (checkedIn && checkedIn[1] && checkedIn[1] !== "(none)" && checkedIn[1] !== "<none>") {
+        return checkedIn[1];
+      }
+      const arena = plain.match(/Arena checked-in rev number:\s+(\S+)/);
+      if (arena && arena[1] && arena[1] !== "(none)" && arena[1] !== "<none>") return arena[1];
+      const latest = plain.match(/latest checked-in rev:\s+(\S+)/);
+      if (latest && latest[1] && latest[1] !== "(none)" && latest[1] !== "<none>") return latest[1];
+      return "";
+    }
+    function productionReleaseRecordFromStdout(stdout) {
+      const marker = "---PRODUCTION-RELEASE-RECORD---";
+      const s = stdout || "";
+      const i = s.indexOf(marker);
+      let partNumber = "";
+      let revision = "";
+      if (i >= 0) {
+        const tail = s.slice(i + marker.length).trim();
+        const line = tail.split(/\r?\n/).map((l) => l.replace(/\u001b\[[0-9;]*m/g, "")).find((l) => /^\s*\{/.test(l));
+        if (line) {
+          try {
+            const obj = JSON.parse(line.trim());
+            partNumber = String(obj.partNumber || "").trim();
+            revision = String(obj.revision || "").trim();
+          } catch {
+            partNumber = "";
+            revision = "";
+          }
+        }
+      }
+      if (!partNumber) {
+        const pn = plainScriptLog(s).match(/Part number:\s+(\S+)/);
+        if (pn) partNumber = pn[1];
+      }
+      if (!revision || revision === "(none)" || revision === "<none>") {
+        revision = revisionFromProductionReport(s);
+      }
+      if (!partNumber || !revision) return null;
+      return { partNumber, revision };
+    }
+    function withoutProductionReleaseMarker(text) {
+      return String(text || "")
+        .replace(/\r?\n*---PRODUCTION-RELEASE-RECORD---\r?\n\{[^\n]*\}/g, "")
+        .replace(/\s+$/, "");
+    }
+    workspaceSel.addEventListener("change", () => {
+      loadProductionChecked();
     });
-    renderRecents();
+    loadProductionChecked();
     {
       const lastPn = getLastPartNumber();
       if (lastPn) fillAllPartNumberFields(lastPn);
@@ -807,9 +897,28 @@
       return runOutputHasWarnings(data) ? "status warn" : "status ok";
     }
 
-    function setDoneStatus(statusEl, data) {
-      statusEl.textContent = `Done (${data.exit_code}).`;
+    function executedPartNumber(formEl) {
+      const fromForm = getPartNumberFromForm(formEl);
+      if (fromForm) return fromForm;
+      const lookup = formEl.querySelector('input[name="lookup_part_number"]');
+      return lookup && lookup.value ? lookup.value.trim() : "";
+    }
+
+    function formatExitStatus(label, exitCode, partNumber) {
+      const code = exitCode != null && exitCode !== "" ? ` (${exitCode})` : "";
+      const pn = String(partNumber || "").trim();
+      if (pn) return `${label}${code} ${pn}`;
+      return `${label}${code}.`;
+    }
+
+    function setDoneStatus(statusEl, data, partNumber) {
+      statusEl.textContent = formatExitStatus("Done", data.exit_code, partNumber);
       statusEl.className = successStatusClass(data);
+    }
+
+    function setFailedStatus(statusEl, data, partNumber) {
+      statusEl.textContent = formatExitStatus("Failed", data.exit_code, partNumber);
+      statusEl.className = "status err";
     }
 
     function applyRunOutputToPanel(ctx, data) {
@@ -819,7 +928,7 @@
       if (outputScriptTitle) outputScriptTitle.textContent = ctx.cardTitle;
 
       globalCmdEl.textContent = data.command || "";
-      globalStdoutEl.innerHTML = renderColoredLog(data.stdout || "");
+      globalStdoutEl.innerHTML = renderColoredLog(withoutProductionReleaseMarker(data.stdout || ""));
       globalStderrEl.innerHTML = renderColoredLog(data.stderr || data.error || "");
 
       const stderrText = data.stderr || data.error || "";
@@ -849,7 +958,7 @@
       ctx.lastReport = {
         title: ctx.cardTitle,
         command: data.command || "",
-        stdout: data.stdout || "",
+        stdout: withoutProductionReleaseMarker(data.stdout || ""),
         stderr: stderrText,
         statusLabel,
       };
@@ -898,6 +1007,21 @@
         return JSON.parse(line.trim());
       } catch {
         return { missingSchematic: true };
+      }
+    }
+
+    function missingBomCsvPromptFromStdout(stdout) {
+      const marker = "---MISSING-BOM-CSV-PROMPT---";
+      const s = stdout || "";
+      const i = s.indexOf(marker);
+      if (i < 0) return null;
+      const tail = s.slice(i + marker.length).trim();
+      const line = tail.split(/\r?\n/).find((l) => /^\s*\{/.test(l));
+      if (!line) return { missingBomCsv: true };
+      try {
+        return JSON.parse(line.trim());
+      } catch {
+        return { missingBomCsv: true };
       }
     }
 
@@ -956,11 +1080,23 @@
       const missSchCancel = missSchWrap?.querySelector(".missing-schematic-cancel");
       const missSchMsg = missSchWrap?.querySelector(".missing-schematic-msg");
       const missingSchematicPromptCard = card.dataset.missingSchematicPrompt === "1";
+      const missBomWrap = promptStore?.querySelector(".missing-bom-csv-prompt");
+      const missBomProceed = missBomWrap?.querySelector(".missing-bom-csv-proceed");
+      const missBomCancel = missBomWrap?.querySelector(".missing-bom-csv-cancel");
+      const missBomMsg = missBomWrap?.querySelector(".missing-bom-csv-msg");
+      const missingBomCsvPromptCard = card.dataset.missingBomCsvPrompt === "1";
+      let waivedMissingSchematic = false;
+      let waivedMissingBomCsv = false;
       const missDraftWrap = promptStore?.querySelector(".missing-draft-files-prompt");
       const missDraftProceed = missDraftWrap?.querySelector(".missing-draft-files-proceed");
       const missDraftCancel = missDraftWrap?.querySelector(".missing-draft-files-cancel");
       const missDraftMsg = missDraftWrap?.querySelector(".missing-draft-files-msg");
       const missingDraftFilesPromptCard = card.dataset.missingDraftFilesPrompt === "1";
+      const productionReleaseRecordCard = card.dataset.productionReleaseRecord === "1";
+      const addCheckedWrap = promptStore?.querySelector(".production-release-add");
+      const addCheckedBtn = addCheckedWrap?.querySelector(".production-release-add-btn");
+      const addCheckedMsg = addCheckedWrap?.querySelector(".production-release-add-msg");
+      let pendingCheckedRecord = null;
       const discoveryPrefill = card.dataset.discoveryPrefill === "1";
       const prefillBtn = form.querySelector("button.discover-prefill");
 
@@ -1059,11 +1195,57 @@
         else if (promptStore && missSchWrap.parentElement === outputPromptsHost) promptStore.appendChild(missSchWrap);
       }
 
+      function setMissingBomCsvPromptVisible(show) {
+        if (!missBomWrap) return;
+        missBomWrap.hidden = !show;
+        if (show) mountPromptInOutput(missBomWrap);
+        else if (promptStore && missBomWrap.parentElement === outputPromptsHost) promptStore.appendChild(missBomWrap);
+      }
+
       function setMissingDraftFilesPromptVisible(show) {
         if (!missDraftWrap) return;
         missDraftWrap.hidden = !show;
         if (show) mountPromptInOutput(missDraftWrap);
         else if (promptStore && missDraftWrap.parentElement === outputPromptsHost) promptStore.appendChild(missDraftWrap);
+      }
+
+      function setAddCheckedVisible(show) {
+        if (!addCheckedWrap) return;
+        addCheckedWrap.hidden = !show;
+        if (show) mountPromptInOutput(addCheckedWrap);
+        else if (promptStore && addCheckedWrap.parentElement === outputPromptsHost) promptStore.appendChild(addCheckedWrap);
+      }
+
+      async function recordPassedProductionRelease(data) {
+        const record = productionReleaseRecordFromStdout(data.stdout);
+        if (!record) {
+          status.textContent = "Passed. Revision was not found, so it was not recorded.";
+          status.className = "status warn";
+          return;
+        }
+        try {
+          await addProductionReleaseChecked(record.partNumber, record.revision, false);
+          status.textContent = `Done. Recorded ${record.partNumber} rev ${record.revision}.`;
+          status.className = successStatusClass(data);
+        } catch {
+          pendingCheckedRecord = record;
+          if (addCheckedMsg) {
+            addCheckedMsg.textContent = `Checks passed for ${record.partNumber} revision ${record.revision}, but saving failed.`;
+          }
+          status.textContent = "Passed, but the checked database was not updated.";
+          status.className = "status err";
+          setAddCheckedVisible(true);
+        }
+      }
+
+      function offerFailedProductionRelease(data) {
+        const record = productionReleaseRecordFromStdout(data.stdout);
+        if (!record) return;
+        pendingCheckedRecord = record;
+        if (addCheckedMsg) {
+          addCheckedMsg.textContent = `Some checks failed for ${record.partNumber} revision ${record.revision}.`;
+        }
+        setAddCheckedVisible(true);
       }
 
       const fileInput = form.querySelector('input[type="file"][name="file"]');
@@ -1204,12 +1386,17 @@
         clearOutputPrompts();
         if (globalOutputActions) globalOutputActions.hidden = true;
         outputCtx.lastReport = null;
+        waivedMissingSchematic = false;
+        waivedMissingBomCsv = false;
         setProceedVisible(false);
         setDuplicatePromptVisible(false);
         setZipOverwritePromptVisible(false);
         setConfirmUploadPromptVisible(false);
         setMissingSchematicPromptVisible(false);
+        setMissingBomCsvPromptVisible(false);
         setMissingDraftFilesPromptVisible(false);
+        setAddCheckedVisible(false);
+        pendingCheckedRecord = null;
 
         let fetchInit;
         let url;
@@ -1253,19 +1440,25 @@
             status.textContent = "Background.";
             status.className = "status ok";
           } else if (data.ok) {
-            setDoneStatus(status, data);
+            setDoneStatus(status, data, executedPartNumber(form));
             setProceedVisible(false);
             setDuplicatePromptVisible(false);
             setZipOverwritePromptVisible(false);
             setConfirmUploadPromptVisible(false);
             setMissingSchematicPromptVisible(false);
+            setMissingBomCsvPromptVisible(false);
             setMissingDraftFilesPromptVisible(false);
+            setAddCheckedVisible(false);
+            if (productionReleaseRecordCard) {
+              await recordPassedProductionRelease(data);
+            }
           } else {
             const code = data.exit_code != null ? ` (${data.exit_code})` : "";
             const dupPayload = duplicatePromptFromStdout(data.stdout);
             const zipOwPayload = zipOverwritePromptFromStdout(data.stdout);
             const confirmUpPayload = confirmUploadPromptFromStdout(data.stdout);
             const missSchPayload = missingSchematicPromptFromStdout(data.stdout);
+            const missBomPayload = missingBomCsvPromptFromStdout(data.stdout);
             const missDraftPayload = missingDraftFilesPromptFromStdout(data.stdout);
             const isDupExit =
               duplicatePromptCard && dupWrap && !data.background && data.exit_code === 10 && dupPayload;
@@ -1275,6 +1468,8 @@
               confirmUploadPromptCard && confirmUpWrap && !data.background && data.exit_code === 12 && confirmUpPayload;
             const isMissSchExit =
               missingSchematicPromptCard && missSchWrap && !data.background && data.exit_code === 13 && missSchPayload;
+            const isMissBomExit =
+              missingBomCsvPromptCard && missBomWrap && !data.background && data.exit_code === 15 && missBomPayload;
             const isMissDraftExit =
               missingDraftFilesPromptCard && missDraftWrap && !data.background && data.exit_code === 14 && missDraftPayload;
             if (isConfirmUpExit) {
@@ -1287,6 +1482,7 @@
               setDuplicatePromptVisible(false);
               setZipOverwritePromptVisible(false);
               setMissingSchematicPromptVisible(false);
+              setMissingBomCsvPromptVisible(false);
               setMissingDraftFilesPromptVisible(false);
               setConfirmUploadPromptVisible(true);
             } else if (isDupExit) {
@@ -1295,6 +1491,7 @@
               setProceedVisible(false);
               setZipOverwritePromptVisible(false);
               setMissingSchematicPromptVisible(false);
+              setMissingBomCsvPromptVisible(false);
               setMissingDraftFilesPromptVisible(false);
               setDuplicatePromptVisible(true);
             } else if (isZipOwExit) {
@@ -1306,6 +1503,7 @@
               setProceedVisible(false);
               setDuplicatePromptVisible(false);
               setMissingSchematicPromptVisible(false);
+              setMissingBomCsvPromptVisible(false);
               setMissingDraftFilesPromptVisible(false);
               setZipOverwritePromptVisible(true);
             } else if (isMissSchExit) {
@@ -1317,8 +1515,21 @@
               setDuplicatePromptVisible(false);
               setZipOverwritePromptVisible(false);
               setConfirmUploadPromptVisible(false);
+              setMissingBomCsvPromptVisible(false);
               setMissingDraftFilesPromptVisible(false);
               setMissingSchematicPromptVisible(true);
+            } else if (isMissBomExit) {
+              const detail = missBomPayload.message || "BOM CSV has not been created.";
+              if (missBomMsg) missBomMsg.textContent = detail;
+              status.textContent = `No BOM CSV${code}.`;
+              status.className = "status warn";
+              setProceedVisible(false);
+              setDuplicatePromptVisible(false);
+              setZipOverwritePromptVisible(false);
+              setConfirmUploadPromptVisible(false);
+              setMissingSchematicPromptVisible(false);
+              setMissingDraftFilesPromptVisible(false);
+              setMissingBomCsvPromptVisible(true);
             } else if (isMissDraftExit) {
               const detail = missDraftPayload.message || "No _DRAFT fabrication or Pick & Place zip was found. Send the email anyway?";
               if (missDraftMsg) missDraftMsg.textContent = detail;
@@ -1329,10 +1540,10 @@
               setZipOverwritePromptVisible(false);
               setConfirmUploadPromptVisible(false);
               setMissingSchematicPromptVisible(false);
+              setMissingBomCsvPromptVisible(false);
               setMissingDraftFilesPromptVisible(true);
             } else {
-              status.textContent = `Failed${code}.`;
-              status.className = "status err";
+              setFailedStatus(status, data, executedPartNumber(form));
               const canProceed =
                 proceedBtn &&
                 createCsvRequested(form) &&
@@ -1341,8 +1552,12 @@
                 data.exit_code !== 0 &&
                 data.exit_code !== 11 &&
                 data.exit_code !== 13 &&
-                data.exit_code !== 14;
+                data.exit_code !== 14 &&
+                data.exit_code !== 15;
               setProceedVisible(!!canProceed);
+              if (productionReleaseRecordCard && !data.background) {
+                offerFailedProductionRelease(data);
+              }
             }
           }
         } catch (err) {
@@ -1386,10 +1601,9 @@
             applyRunOutputToPanel(outputCtx, data);
             setDuplicatePromptVisible(false);
             if (data.ok) {
-              setDoneStatus(status, data);
+              setDoneStatus(status, data, executedPartNumber(form));
             } else {
-              status.textContent = `Failed (${data.exit_code}).`;
-              status.className = "status err";
+              setFailedStatus(status, data, executedPartNumber(form));
             }
           } catch (err) {
             status.textContent = "Error";
@@ -1419,10 +1633,9 @@
             applyRunOutputToPanel(outputCtx, data);
             setConfirmUploadPromptVisible(false);
             if (data.ok) {
-              setDoneStatus(status, data);
+              setDoneStatus(status, data, executedPartNumber(form));
             } else {
-              status.textContent = `Failed (${data.exit_code}).`;
-              status.className = "status err";
+              setFailedStatus(status, data, executedPartNumber(form));
             }
           } catch (err) {
             status.textContent = "Error";
@@ -1453,10 +1666,9 @@
             applyRunOutputToPanel(outputCtx, data);
             setMissingDraftFilesPromptVisible(false);
             if (data.ok) {
-              setDoneStatus(status, data);
+              setDoneStatus(status, data, executedPartNumber(form));
             } else {
-              status.textContent = `Failed (${data.exit_code}).`;
-              status.className = "status err";
+              setFailedStatus(status, data, executedPartNumber(form));
             }
           } catch (err) {
             status.textContent = "Error";
@@ -1468,15 +1680,65 @@
         });
       }
 
+      if (missBomProceed && missBomCancel) {
+        missBomCancel.addEventListener("click", () => setMissingBomCsvPromptVisible(false));
+        missBomProceed.addEventListener("click", async () => {
+          missBomProceed.disabled = true;
+          missBomCancel.disabled = true;
+          waivedMissingBomCsv = true;
+          rememberAndPropagatePartNumber(form);
+          try {
+            const inputs = readJsonInputsFromForm(form);
+            inputs.allow_missing_bom_csv = "1";
+            if (waivedMissingSchematic) inputs.allow_missing_schematic = "1";
+            const res = await fetch(`/api/run/${fnId}`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ inputs, workspace: workspaceSel.value }),
+            });
+            const data = await res.json();
+            applyRunOutputToPanel(outputCtx, data);
+            setMissingBomCsvPromptVisible(false);
+            if (data.ok) {
+              setDoneStatus(status, data, executedPartNumber(form));
+            } else {
+              const missSchPayload = missingSchematicPromptFromStdout(data.stdout);
+              if (
+                missingSchematicPromptCard &&
+                missSchWrap &&
+                data.exit_code === 13 &&
+                missSchPayload
+              ) {
+                const detail = missSchPayload.message || "Schematic PDF not found.";
+                if (missSchMsg) missSchMsg.textContent = detail;
+                status.textContent = `No schematic (${data.exit_code}).`;
+                status.className = "status err";
+                setMissingSchematicPromptVisible(true);
+              } else {
+                setFailedStatus(status, data, executedPartNumber(form));
+              }
+            }
+          } catch (err) {
+            status.textContent = "Error";
+            status.className = "status err";
+          } finally {
+            missBomProceed.disabled = false;
+            missBomCancel.disabled = false;
+          }
+        });
+      }
+
       if (missSchProceed && missSchCancel) {
         missSchCancel.addEventListener("click", () => setMissingSchematicPromptVisible(false));
         missSchProceed.addEventListener("click", async () => {
           missSchProceed.disabled = true;
           missSchCancel.disabled = true;
+          waivedMissingSchematic = true;
           rememberAndPropagatePartNumber(form);
           try {
             const inputs = readJsonInputsFromForm(form);
             inputs.allow_missing_schematic = "1";
+            if (waivedMissingBomCsv) inputs.allow_missing_bom_csv = "1";
             const res = await fetch(`/api/run/${fnId}`, {
               method: "POST",
               headers: { "content-type": "application/json" },
@@ -1486,10 +1748,23 @@
             applyRunOutputToPanel(outputCtx, data);
             setMissingSchematicPromptVisible(false);
             if (data.ok) {
-              setDoneStatus(status, data);
+              setDoneStatus(status, data, executedPartNumber(form));
             } else {
-              status.textContent = `Failed (${data.exit_code}).`;
-              status.className = "status err";
+              const missBomPayload = missingBomCsvPromptFromStdout(data.stdout);
+              if (
+                missingBomCsvPromptCard &&
+                missBomWrap &&
+                data.exit_code === 15 &&
+                missBomPayload
+              ) {
+                const detail = missBomPayload.message || "BOM CSV has not been created.";
+                if (missBomMsg) missBomMsg.textContent = detail;
+                status.textContent = `No BOM CSV (${data.exit_code}).`;
+                status.className = "status warn";
+                setMissingBomCsvPromptVisible(true);
+              } else {
+                setFailedStatus(status, data, executedPartNumber(form));
+              }
             }
           } catch (err) {
             status.textContent = "Error";
@@ -1519,10 +1794,9 @@
             applyRunOutputToPanel(outputCtx, data);
             setZipOverwritePromptVisible(false);
             if (data.ok) {
-              setDoneStatus(status, data);
+              setDoneStatus(status, data, executedPartNumber(form));
             } else {
-              status.textContent = `Failed (${data.exit_code}).`;
-              status.className = "status err";
+              setFailedStatus(status, data, executedPartNumber(form));
             }
           } catch (err) {
             status.textContent = "Error";
@@ -1530,6 +1804,28 @@
           } finally {
             zipOwProceed.disabled = false;
             zipOwCancel.disabled = false;
+          }
+        });
+      }
+
+      if (addCheckedBtn) {
+        addCheckedBtn.addEventListener("click", async () => {
+          const record = pendingCheckedRecord;
+          if (!record) return;
+          addCheckedBtn.disabled = true;
+          const prev = addCheckedBtn.textContent;
+          addCheckedBtn.textContent = "…";
+          try {
+            await addProductionReleaseChecked(record.partNumber, record.revision, true);
+            setAddCheckedVisible(false);
+            status.textContent = `Added ${record.partNumber} rev ${record.revision}.`;
+            status.className = "status ok";
+          } catch {
+            status.textContent = "Could not add to the checked database.";
+            status.className = "status err";
+          } finally {
+            addCheckedBtn.disabled = false;
+            addCheckedBtn.textContent = prev;
           }
         });
       }
@@ -1553,10 +1849,9 @@
             applyRunOutputToPanel(outputCtx, data);
             setProceedVisible(false);
             if (data.ok) {
-              setDoneStatus(status, data);
+              setDoneStatus(status, data, executedPartNumber(form));
             } else {
-              status.textContent = `Failed (${data.exit_code}).`;
-              status.className = "status err";
+              setFailedStatus(status, data, executedPartNumber(form));
             }
           } catch (err) {
             status.textContent = "Error";

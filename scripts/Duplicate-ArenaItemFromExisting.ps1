@@ -34,8 +34,9 @@
   (e.g. B) to copy from that specific revision.
 
   After create, the new item gets the Arena display image (Illustrative Image / Product Image):
-    -UseProductImage yes (default) copies the source revision's Product Image file association;
-    otherwise -ItemImageFilePath uploads that local file (title "Product Image <newPn> Rev <letter>").
+    -UseProductImage yes (default) uploads the newest .png from the new part number's Altium
+    Production Document folder (PCB 3D Print subfolder), titled "Product Image <newPn> Rev <letter>";
+    otherwise -ItemImageFilePath uploads that local file with the same title.
   -ItemImageFileGuid associates an already-uploaded file (used when duplicating the mapped bare board
   so it receives the same linked image).
 
@@ -175,20 +176,57 @@ function Test-IsIllustrativeImageCategory {
   return $false
 }
 
-function Test-IsProductImageTitle([string]$Title) {
-  if ([string]::IsNullOrWhiteSpace($Title)) { return $false }
-  return ($Title.Trim() -match '(?i)^Product Image\b')
+function Get-AltiumResolveJson {
+  param([Parameter(Mandatory = $true)] [string]$PartNumber)
+  $openScript = Join-Path $scriptsDir 'Open-AltiumPartFolder.ps1'
+  if (-not (Test-Path -LiteralPath $openScript)) {
+    throw "Required script missing: $openScript"
+  }
+  $resolveOut = & powershell.exe -NoProfile -ExecutionPolicy Bypass `
+    -File $openScript -PartNumber $PartNumber -Open ResolveJson 2>&1
+  $joined = ($resolveOut | ForEach-Object { "$_" }) -join "`n"
+  if ($LASTEXITCODE -ne 0) {
+    throw (
+      "Could not resolve the Production Document folder for '$PartNumber' " +
+      "(exit ${LASTEXITCODE}):`n$joined"
+    )
+  }
+  $rxJson = [regex]'---BEGIN-RESOLVE-JSON---\s*(?<j>\{.*\})\s*---END-RESOLVE-JSON---'
+  $jm = $rxJson.Match($joined)
+  if (-not $jm.Success) {
+    throw "Could not resolve the Production Document folder for '$PartNumber'. Output:`n$joined"
+  }
+  return ($jm.Groups['j'].Value | ConvertFrom-Json)
 }
 
-function Select-ProductImageAssociation {
-  param([object]$FilesResp)
-  if (-not $FilesResp -or -not $FilesResp.results) { return $null }
-  $rows = @($FilesResp.results | Where-Object { $_.file -and $_.file.guid })
-  $illus = @($rows | Where-Object { Test-IsIllustrativeImageCategory $_ })
-  $named = @($illus | Where-Object { Test-IsProductImageTitle ("$($_.file.title)") })
-  if ($named.Count -gt 0) { return $named[0] }
-  if ($illus.Count -gt 0) { return $illus[0] }
-  return $null
+function Resolve-ProductImagePngForNewPart {
+  param([Parameter(Mandatory = $true)] [string]$PartNumber)
+  $resolved = Get-AltiumResolveJson -PartNumber $PartNumber
+  $prodDocDir = if ($resolved.prodDocDir) { "$($resolved.prodDocDir)".Trim() } else { '' }
+  if (-not $prodDocDir) {
+    throw (
+      "Use Product Image is on, but no Production Document folder was found for " +
+      "new part number '$PartNumber'."
+    )
+  }
+  $pcb3dDir = Join-Path $prodDocDir 'PCB 3D Print'
+  if (-not (Test-Path -LiteralPath $pcb3dDir -PathType Container)) {
+    throw (
+      "Use Product Image is on, but 'PCB 3D Print' was not found under the Production Document " +
+      "folder for '$PartNumber': $prodDocDir"
+    )
+  }
+  $pngFiles = @(Get-ChildItem -LiteralPath $pcb3dDir -File -Filter '*.png' -ErrorAction SilentlyContinue)
+  if ($pngFiles.Count -eq 0) {
+    throw "Use Product Image is on, but no .png was found in `"$pcb3dDir`"."
+  }
+  if ($pngFiles.Count -gt 1) {
+    Write-Warning "Multiple .png files in PCB 3D Print; using the newest by last write time."
+  }
+  $pngItem = $pngFiles | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+  Write-Host ("  Production document folder: {0}" -f $prodDocDir)
+  Write-Host ("  Product image PNG:          {0}" -f $pngItem.FullName)
+  return $pngItem.FullName
 }
 
 function Test-RevisionHasFileGuid {
@@ -956,17 +994,10 @@ Write-Host ("=== Source revision: number={0} status={1} guid={2} ===" -f $srcRev
 $doBom = $CopyBom -match '^(?i)yes|1|true$'
 $doFiles = $CopyFiles -match '^(?i)yes|1|true$'
 
-$sourceProductImageAssoc = $null
+$productImageLocalPath = ''
 if ($doDisplayImage -and $useProductImage -and -not $passedImageGuid) {
-  try {
-    $srcFilesForImage = Invoke-ArenaJson -Uri "$apiRoot/items/$srcRevGuid/files" -Headers $headers
-  } catch {
-    throw "Could not list files on source revision for Product Image: $($_.Exception.Message)"
-  }
-  $sourceProductImageAssoc = Select-ProductImageAssociation $srcFilesForImage
-  if (-not $sourceProductImageAssoc) {
-    throw "Use Product Image is on, but the source revision has no Illustrative Image / Product Image file."
-  }
+  Write-Host '=== Product image from Production Document folder ==='
+  $productImageLocalPath = Resolve-ProductImagePngForNewPart -PartNumber $newPn
 }
 
 $numberFormatBody = Build-NumberFormatForCreateFromSourceItem -SourceItem $src -NewPartNumber $newPn -Headers $headers -ApiRoot $apiRoot
@@ -1146,20 +1177,16 @@ if ($doDisplayImage) {
     $linkedImageGuid = $passedImageGuid
     Write-Host ("  Using shared file guid {0}" -f $linkedImageGuid)
   }
-  elseif ($useProductImage) {
-    $prodAssoc = $sourceProductImageAssoc
-    if (-not $prodAssoc) {
-      throw "Use Product Image is on, but the source revision has no Illustrative Image / Product Image file."
-    }
-    $linkedImageGuid = "$($prodAssoc.file.guid)".Trim()
-    Write-Host ("  Source Product Image: {0} (guid {1})" -f $prodAssoc.file.title, $linkedImageGuid)
-  }
   else {
+    $uploadPath = if ($useProductImage) { $productImageLocalPath } else { $customImagePath }
+    if ($useProductImage) {
+      Write-Host ("  Product image from Production Document: {0}" -f $uploadPath)
+    }
     $revLetterOnly = Get-DuplicateRevLetterOnly $(if ($NewItemRevision.Trim()) { $NewItemRevision.Trim() } else { 'A' })
     $imageTitle = "Product Image $newPn Rev $revLetterOnly"
     $catGuid = Resolve-IllustrativeImageCategoryGuid -Headers $headers -ApiRoot $apiRoot
     $linkedImageGuid = New-ArenaFileFromLocalPath `
-      -FilePath $customImagePath `
+      -FilePath $uploadPath `
       -Title $imageTitle `
       -CategoryGuid $catGuid `
       -SessionId $sessionId `

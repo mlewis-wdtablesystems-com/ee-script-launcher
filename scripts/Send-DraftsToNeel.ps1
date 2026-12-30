@@ -1,15 +1,20 @@
 ﻿<#
 .SYNOPSIS
-  Draft an Outlook email to Neel with _DRAFT fabrication and Pick & Place zips.
+  Draft an Outlook email to NPI with _DRAFT fabrication and Pick & Place zips.
 
 .DESCRIPTION
   Resolves the Altium production folder, attaches the newest Fabrication *_DRAFT.zip
   and Pick Place *_DRAFT.zip, and attaches a schematic PDF when one is found.
-  If neither draft zip exists, exits 14 so the launcher can ask whether to send anyway.
+  If the Fabrication *_DRAFT.zip is missing, runs Fabrication zip with Create Zip and
+  Upload to Arena as Draft, then attaches the new draft zip.
+  If neither draft zip exists after that, exits 14 so the launcher can ask whether to send anyway.
   A missing schematic is a warning only; the email is still drafted.
 
 .PARAMETER PartNumber
   PPP-XX-XXX with optional folder suffix (same rules as Open-AltiumPartFolder.ps1).
+
+.PARAMETER Description
+  Optional extra text in the email, shown above the P&P TBD note.
 
 .PARAMETER AllowMissingDraftFiles
   Draft the email even when no _DRAFT fabrication or Pick & Place zip exists.
@@ -17,13 +22,15 @@
 #>
 param(
   [Parameter(Mandatory = $true)] [string]$PartNumber,
+  [Parameter(Mandatory = $false)] [string]$Description = '',
   [switch]$AllowMissingDraftFiles
 )
 
 if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
   $staArgs = @(
     '-NoProfile', '-ExecutionPolicy', 'Bypass', '-STA', '-File', $MyInvocation.MyCommand.Path,
-    '-PartNumber', $PartNumber
+    '-PartNumber', $PartNumber,
+    '-Description', $Description
   )
   if ($AllowMissingDraftFiles) { $staArgs += '-AllowMissingDraftFiles' }
   & powershell.exe @staArgs
@@ -36,11 +43,16 @@ try { [Console]::OutputEncoding = [System.Text.Encoding]::UTF8 } catch {}
 
 $scriptsDir = Split-Path -Parent $MyInvocation.MyCommand.Definition
 $openScript = Join-Path $scriptsDir 'Open-AltiumPartFolder.ps1'
+$fabWorkflow = Join-Path $scriptsDir 'Invoke-AltiumFabricationZipWorkflow.ps1'
 $explorerHelpers = Join-Path $scriptsDir 'ExplorerWindowHelpers.ps1'
+$nestedHelpers = Join-Path $scriptsDir 'LauncherNestedScriptHelpers.ps1'
 if (-not (Test-Path -LiteralPath $openScript)) { throw "Required script missing: $openScript" }
+if (-not (Test-Path -LiteralPath $fabWorkflow)) { throw "Required script missing: $fabWorkflow" }
 if (Test-Path -LiteralPath $explorerHelpers) { . $explorerHelpers }
+if (Test-Path -LiteralPath $nestedHelpers) { . $nestedHelpers }
 
 $pn = $PartNumber.Trim()
+$descriptionText = if ($null -ne $Description) { $Description.Trim() } else { '' }
 if ([string]::IsNullOrWhiteSpace($pn)) { throw 'Part number is required.' }
 
 function ConvertTo-HtmlMailBody {
@@ -354,6 +366,36 @@ $ppDraft = Find-NewestNamedZip -Folder $prodDocDir `
   -NameRegex '(?i)^Pick Place\s+.+\s+Rev\s+.+_DRAFT\.zip$' `
   -PartToken $partForEmail
 
+if (-not $fabDraft) {
+  Write-Host ''
+  Write-Host '=== Fabrication _DRAFT zip missing; creating via Fabrication zip workflow ==='
+  Write-Host '  Options: Create Zip + Upload to Arena as Draft'
+  $fabArgs = @(
+    '-NoProfile', '-ExecutionPolicy', 'Bypass',
+    '-File', $fabWorkflow,
+    '-PartNumber', $pn,
+    '-CreateZip',
+    '-UploadAsDraft'
+  )
+  if (Get-Command Invoke-NestedLauncherPowerShell -ErrorAction SilentlyContinue) {
+    Invoke-NestedLauncherPowerShell -ArgumentList $fabArgs -StepLabel 'Create fabrication draft zip and upload to Arena'
+  }
+  else {
+    & powershell.exe @fabArgs
+    if ($LASTEXITCODE -ne 0) {
+      throw "Invoke-AltiumFabricationZipWorkflow.ps1 failed (exit $LASTEXITCODE) while creating Fabrication _DRAFT zip."
+    }
+  }
+
+  $fabDraft = Find-NewestNamedZip -Folder $prodDocDir `
+    -NameRegex '(?i)^Fabrication\s+.+\s+Rev\s+.+_DRAFT\.zip$' `
+    -PartToken $pcbPart
+  if (-not $fabDraft) {
+    throw "Fabrication zip workflow finished, but no Fabrication *_DRAFT.zip was found under: $prodDocDir"
+  }
+  Write-Host "  Fabrication draft zip created: $($fabDraft.FullName)"
+}
+
 if (-not $fabDraft -and -not $ppDraft -and -not $AllowMissingDraftFiles) {
   $message = 'No _DRAFT fabrication or Pick & Place zip was found. Send the email anyway?'
   Write-Host "WARNING: $message"
@@ -395,28 +437,32 @@ else {
 }
 
 $subject = "The $partForEmail files are ready for your review"
-$bodyLines = @(
-  'Hi Neel,',
-  '',
-  "The $partForEmail files are ready for your review. They have been uploaded to Arena, but please also find the same files attached for your convenience.",
-  'Note P&P files may contain TBD component values at this stage.',
-  'Please let me know when your review is complete so we can order the PCBs ASAP.',
-  '',
-  'Thanks,',
-  'Marshall',
-  'Email Generated with Script'
-)
-$htmlBody = ConvertTo-HtmlMailBody -Lines $bodyLines
+$bodyLines = New-Object System.Collections.Generic.List[string]
+[void]$bodyLines.Add('Hi Jacques and Stephen')
+[void]$bodyLines.Add('')
+[void]$bodyLines.Add("The $partForEmail files are ready for your review. They have been uploaded to Arena, but please also find the same files attached for your convenience.")
+if (-not [string]::IsNullOrWhiteSpace($descriptionText)) {
+  foreach ($descLine in ($descriptionText -split "`r?`n")) {
+    [void]$bodyLines.Add($descLine.TrimEnd())
+  }
+}
+[void]$bodyLines.Add('Note P&P files may contain TBD component values at this stage.')
+[void]$bodyLines.Add('Please let me know when your review is complete so we can order the PCBs ASAP.')
+[void]$bodyLines.Add('')
+[void]$bodyLines.Add('Thanks,')
+[void]$bodyLines.Add('Marshall')
+[void]$bodyLines.Add('Email Generated with Script')
+$htmlBody = ConvertTo-HtmlMailBody -Lines @($bodyLines)
 
 Write-Host ''
-Write-Host "  To:                         nbhattacharya@wdtablesystems.com"
-Write-Host "  Cc:                         sgraham@wdtablesystems.com; eosullivan@wdtablesystems.com"
+Write-Host "  To:                         jdekock@wdtablesystems.com; sgarciano@wdtablesystems.com"
+Write-Host "  Cc:                         sgraham@wdtablesystems.com; eosullivan@wdtablesystems.com; nbhattacharya@wdtablesystems.com"
 Write-Host "  Subject:                    $subject"
 Write-Host ("  Attachments:                {0}" -f $attachmentPaths.Count)
 
 Open-OutlookHtmlDraft `
-  -To 'nbhattacharya@wdtablesystems.com' `
-  -Cc 'sgraham@wdtablesystems.com; eosullivan@wdtablesystems.com' `
+  -To 'jdekock@wdtablesystems.com; sgarciano@wdtablesystems.com' `
+  -Cc 'sgraham@wdtablesystems.com; eosullivan@wdtablesystems.com; nbhattacharya@wdtablesystems.com' `
   -Subject $subject `
   -HtmlBody $htmlBody `
   -AttachmentPaths @($attachmentPaths)

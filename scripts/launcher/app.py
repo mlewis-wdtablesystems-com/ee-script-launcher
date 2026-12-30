@@ -23,6 +23,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+import production_checked_db
 import registry
 
 HERE = Path(__file__).resolve().parent
@@ -56,8 +57,10 @@ def _serializable_functions() -> list[dict]:
                 "zip_overwrite_prompt": fn.zip_overwrite_prompt,
                 "confirm_upload_prompt": fn.confirm_upload_prompt,
                 "missing_schematic_prompt": fn.missing_schematic_prompt,
+                "missing_bom_csv_prompt": fn.missing_bom_csv_prompt,
                 "missing_draft_files_prompt": fn.missing_draft_files_prompt,
                 "report_view_actions": fn.report_view_actions,
+                "production_release_record": fn.production_release_record,
                 "discovery_prefill": fn.discovery_prefill,
                 "checkboxes_on_subrow": fn.checkboxes_on_subrow,
                 "stack_text_select_fields": registry.stack_text_select_fields(fn),
@@ -134,6 +137,72 @@ async def index(request: Request) -> HTMLResponse:
 class RunRequest(BaseModel):
     inputs: dict[str, str] = {}
     workspace: str | None = None
+
+
+class ProductionReleaseCheckedRequest(BaseModel):
+    workspace: str | None = None
+    part_number: str
+    revision: str
+    bypassed: bool = False
+
+
+def _workspace_key(workspace_key: str | None) -> str | None:
+    key = (workspace_key or "").strip() or registry.DEFAULT_WORKSPACE_ID
+    if _resolve_workspace_id(key) is None:
+        return None
+    return key
+
+
+def _clean_checked_token(value: str, limit: int) -> str:
+    text = " ".join((value or "").split())
+    if not text or len(text) > limit:
+        return ""
+    return text
+
+
+@app.get("/api/production-release-checked")
+def get_production_release_checked(workspace: str | None = None) -> JSONResponse:
+    key = _workspace_key(workspace)
+    if key is None:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "Unknown workspace."},
+        )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "entries": production_checked_db.list_recent(key),
+        }
+    )
+
+
+@app.post("/api/production-release-checked")
+def add_production_release_checked(body: ProductionReleaseCheckedRequest) -> JSONResponse:
+    key = _workspace_key(body.workspace)
+    if key is None:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "Unknown workspace."},
+        )
+    part_number = _clean_checked_token(body.part_number, 64)
+    revision = _clean_checked_token(body.revision, 32)
+    if not part_number or not revision:
+        return JSONResponse(
+            status_code=400,
+            content={"ok": False, "error": "Part number and revision are required."},
+        )
+    entries = production_checked_db.upsert(
+        key,
+        part_number,
+        revision,
+        body.bypassed,
+    )
+    return JSONResponse(
+        content={
+            "ok": True,
+            "entries": entries,
+        }
+    )
 
 
 def _missing_required(spec: registry.FunctionSpec, values: dict[str, str]) -> list[str]:

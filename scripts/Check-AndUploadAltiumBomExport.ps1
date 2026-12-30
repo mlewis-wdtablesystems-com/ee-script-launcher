@@ -20,9 +20,14 @@
      only lines whose 01-PJM Part_Number is 098-12-XXX or 098-13-XXX are checked for
      unreasonable differences between Name and 03-Description General (same rules), unless
      Name matched Arena MPN/item-name as above.
-  5. If any row fails (including no Arena item for that part number), throws with details
-     (no CSV export).
-  6. If all checks pass, runs Convert-AltiumBomAuto.ps1 for the same part number.
+  5. Fiducial lines (description/name contains "Fiducial", or designators are only FM#)
+     are skipped for Arena checks; Convert BOM also drops them from the CSV.
+     Lines whose item number is M00011 are skipped the same way (removed from the CSV).
+     Convert BOM also drops lines with a blank item number whose reference designators
+     are only mechanical M# (for example M2, M3, M4).
+  6. If any non-fiducial row fails (including no Arena item for that part number), throws
+     with details (no CSV export).
+  7. If all checks pass, runs Convert-AltiumBomAuto.ps1 for the same part number.
 
   Credentials: ARENA_EMAIL, ARENA_PASSWORD, ARENA_WORKSPACE_ID.
 
@@ -253,6 +258,13 @@ $excel = $null
 $wb = $null
 $tempCopy = $null
 $failures = New-Object System.Collections.Generic.List[string]
+$skippedFiducial = 0
+$skippedM00011 = 0
+
+function Test-BomPartNumberIsM00011 {
+  param([string]$PartNumber)
+  return (("" + $PartNumber).Trim() -match '^(?i)M00011$')
+}
 
 try {
   $excel = New-Object -ComObject Excel.Application
@@ -274,7 +286,16 @@ try {
     Write-Warning "PJM sheet '$($pj.SheetName)' has no 'Name', 'Comment', or PJM-prefixed Name/Comment header; skipping Name vs 03-Description General consistency check."
   }
 
-  $dupPnGroups = @($pj.Rows | Where-Object { $_.PartNumber } | Group-Object { $_.PartNumber.Trim() } | Where-Object { $_.Count -gt 1 })
+  $dupPnGroups = @(
+    $pj.Rows |
+      Where-Object {
+        $_.PartNumber -and
+        -not (Test-BomPartNumberIsM00011 -PartNumber $_.PartNumber) -and
+        -not (Test-BomRowIsFiducial -Designators $_.Designators -Description $_.Description -Name $_.Name)
+      } |
+      Group-Object { $_.PartNumber.Trim() } |
+      Where-Object { $_.Count -gt 1 }
+  )
   if ($dupPnGroups.Count -gt 0) {
     Write-Host ''
     Write-Host '=== Duplicate values in 01-PJM Part_Number (rows listed; cells highlighted yellow) ===' -ForegroundColor DarkYellow
@@ -303,6 +324,14 @@ try {
   foreach ($pr in $pj.Rows) {
     $pjn = $pr.PartNumber
     if (-not $pjn) { continue }
+    if (Test-BomPartNumberIsM00011 -PartNumber $pjn) {
+      $skippedM00011++
+      continue
+    }
+    if (Test-BomRowIsFiducial -Designators $pr.Designators -Description $pr.Description -Name $pr.Name) {
+      $skippedFiducial++
+      continue
+    }
     $ctx = Get-ArenaBomExportLineContextCached -PartNumber $pjn
     $linePfx = Get-BomExcelCheckPartLinePrefix -PartNumber $pjn -ExcelRow $pr.Row -DesignatorsCellText $pr.Designators
     if ($ctx.ApiError) {
@@ -359,6 +388,13 @@ finally {
   if ($tempCopy -and (Test-Path -LiteralPath $tempCopy)) {
     Remove-Item -LiteralPath $tempCopy -Force -ErrorAction SilentlyContinue
   }
+}
+
+if ($skippedFiducial -gt 0) {
+  Write-Host ("  Skipped {0} fiducial BOM line(s) (not checked against Arena; removed from CSV by Convert BOM)." -f $skippedFiducial) -ForegroundColor DarkGray
+}
+if ($skippedM00011 -gt 0) {
+  Write-Host ("  Skipped {0} BOM line(s) with item number M00011 (not checked against Arena; removed from CSV by Convert BOM)." -f $skippedM00011) -ForegroundColor DarkGray
 }
 
 if ($failures.Count -gt 0) {

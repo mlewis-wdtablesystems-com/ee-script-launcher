@@ -9,6 +9,10 @@ foreach ($x in @(
     '034-10-007'
     # 470 µF polymer cap: Arena ESR (17 mOhm) vs Altium omits ESR token
     '098-13-113'
+    # 560 µF polymer cap: Arena ESR (17 mOhm) vs Altium omits ESR token — e.g. C3
+    '098-13-172'
+    # 100 µF polymer cap: Arena ESR (35 mOhm) vs Altium omits ESR token — e.g. C15
+    '098-13-173'
     # Adjustable buck: Arena "0V" output wording vs Altium "18V" input/rating wording
     '098-10-574'
     # 16-pos receptacle: Arena catalog wording vs Altium "16 way micro-match" wording
@@ -17,18 +21,26 @@ foreach ($x in @(
     '098-13-167'
     # 10 nF cap: Name "10nF" vs description "10000PF" (10nf vs 10000pf tokens)
     '098-13-038'
+    # 4.7 nF cap: Name "4.7nF,630V" vs description "4700PF" (4.7nf vs 4700pf) — e.g. C8
+    '098-13-081'
     # 3.9 ohm: Name "3R9" vs description "3.9 OHM" (3r9 vs 3.9ohm tokens)
     '098-12-006'
+    # 120 ohm: Name "120R 0.25W" vs description "RES 120 OHM" (120r0 token) — e.g. R13
+    '098-12-049'
     # FPC connector: Arena "1.00mm" vs Altium "1mm" pitch wording
     '098-10-516'
     # Toroid Transformer (P&P) vs COMMOM MODE CHOKE vertical (Arena) — e.g. 266-10-008 T1
     '031-10-060'
+    # Big Toroid Transformer (Verticle) vs COMMOM MODE CHOKE (VERTICAL) (Arena) — e.g. T1
+    '031-10-061'
     # 3.3 uH inductor: P&P column shows literal "Description" vs Arena full text — e.g. 190-15-001 L8
     '098-10-584'
     # Terminal block: P&P "Connector" vs Arena full header description — e.g. 190-15-001 J1/J2
     '098-10-508'
     # 2.2 uH wirewound inductor: P&P "IND 2.2UH ... 0.073OHM" vs Arena "2.2 uH ... 73mOhm" — e.g. 272-10-001 L1
     '098-10-461'
+    # RF shield frame: Arena "RF Shield Frame X 1.181in (30.00mm)" vs Altium "WE-SHC SHIELDING CABINET FRAME" — e.g. M2
+    '098-10-170'
   )) {
   [void]$script:BomArenaAltiumDescriptionBypassPartNumbers.Add($x)
 }
@@ -517,6 +529,37 @@ function Format-BomDesignatorsForExcelCheckError([string]$cellText) {
   $s = $head -join ', '
   if ($parts.Count -gt 3) { $s += ', ...' }
   return "Designators: $s"
+}
+
+function Split-BomDesignatorTokens([string]$Text) {
+  if ([string]::IsNullOrWhiteSpace($Text)) { return @() }
+  return @(($Text -split '[,;]') | ForEach-Object { $_.Trim().Trim('"') } | Where-Object { $_ })
+}
+
+function Test-BomDesignatorsAreOnlyFiducial {
+  param([string[]]$Tokens)
+  if ($Tokens.Count -eq 0) { return $false }
+  foreach ($t in $Tokens) {
+    # FM1, FM2, Fiducial1, etc.
+    if ($t -notmatch '^(?i)(?:FM|FIDUCIAL)\d*$') {
+      return $false
+    }
+  }
+  return $true
+}
+
+function Test-BomRowIsFiducial {
+  param(
+    [string]$Designators,
+    [string]$Description,
+    [string]$Name
+  )
+  # Match Pick & Place / BOM wording ("Fiducial") or FM# designators only.
+  foreach ($blob in @($Description, $Name)) {
+    if ($blob -and ("$blob" -match '(?i)\bfiducial\b')) { return $true }
+  }
+  $tokens = Split-BomDesignatorTokens -Text $Designators
+  return Test-BomDesignatorsAreOnlyFiducial -Tokens $tokens
 }
 
 function Get-BomExcelCheckPartLinePrefix {

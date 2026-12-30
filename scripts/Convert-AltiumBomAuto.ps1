@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Convert the latest Altium BOM Excel file for a part number to CSV.
 
@@ -17,6 +17,10 @@
          - validate line 3 contains "-25-" or "-20-" (PCB)
          - drop line 4 if it contains "Designator"
          - drop BOM lines whose designators are only MH# / TP# (mounting holes, test points)
+         - drop fiducial BOM lines (description/name contains "Fiducial", or designators are only FM#)
+         - drop lines whose ITEM NUMBER is M00011
+         - drop lines whose ITEM NUMBER is blank and whose reference designators are only M#
+           (for example M2, M3, M4)
          - drop blank lines and rows that are only commas / quotes / whitespace
            (so trailing Excel empties are not written to the saved CSV)
 
@@ -126,6 +130,95 @@ function Test-DesignatorsAreOnlyMhOrTp {
   return $true
 }
 
+function Test-DesignatorsAreOnlyFiducial {
+  param([string[]]$Tokens)
+  if ($Tokens.Count -eq 0) { return $false }
+  foreach ($t in $Tokens) {
+    if ($t -notmatch '^(?i)(?:FM|FIDUCIAL)\d*$') {
+      return $false
+    }
+  }
+  return $true
+}
+
+function Test-DesignatorsAreOnlyMechanicalM {
+  param([string[]]$Tokens)
+  if ($Tokens.Count -eq 0) { return $false }
+  foreach ($t in $Tokens) {
+    # M2, M3, M4 — not MH# mounting holes and not FM# fiducials.
+    if ($t -notmatch '^(?i)M\d+$') { return $false }
+  }
+  return $true
+}
+
+function Test-BomItemNumberIsM00011 {
+  param([string]$ItemNumber)
+  return (("" + $ItemNumber).Trim().Trim('"') -match '^(?i)M00011$')
+}
+
+function Test-BomLineIsExcludedMechanical {
+  param(
+    [string]$ItemNumber,
+    [string[]]$DesignatorTokens
+  )
+  $pn = ("" + $ItemNumber).Trim().Trim('"')
+  if (Test-BomItemNumberIsM00011 -ItemNumber $pn) { return $true }
+  if ([string]::IsNullOrWhiteSpace($pn) -and (Test-DesignatorsAreOnlyMechanicalM -Tokens $DesignatorTokens)) {
+    return $true
+  }
+  return $false
+}
+
+function Select-BomItemNumberHeaderName {
+  param([string[]]$Headers)
+  $exact = @(
+    '^(?i)\*?\s*ITEM\s*NUMBER$',
+    '^(?i)\*?\s*WDTS\s*Part[_ ]?Number$',
+    '^(?i)\*?\s*PN$',
+    '^(?i)\*?\s*Internal\s*Part\s*Number$'
+  )
+  foreach ($pat in $exact) {
+    foreach ($h in $Headers) {
+      $t = ("" + $h).Trim()
+      if ($t -match $pat) { return $t }
+    }
+  }
+  foreach ($h in $Headers) {
+    $t = ("" + $h).Trim()
+    if ($t -match '(?i)manufacturer|vendor|supplier|01-PJM') { continue }
+    if ($t -match '^(?i)\*?\s*Part[_ ]?Number$') { return $t }
+  }
+  foreach ($h in $Headers) {
+    $t = ("" + $h).Trim()
+    if ($t -match '^(?i)\*?\s*01-PJM\s*Part[_ ]?Number$') { return $t }
+  }
+  return $null
+}
+
+function Test-BomCsvLineIsFiducial {
+  param(
+    [Parameter(Mandatory)][string]$HeaderLine,
+    [Parameter(Mandatory)][string]$DataLine
+  )
+  try {
+    $row = @($HeaderLine, $DataLine) | ConvertFrom-Csv | Select-Object -Last 1
+    if (-not $row) { return $false }
+    $props = @($row.PSObject.Properties)
+    $desCol = @($props | Where-Object { $_.Name -imatch 'designator' } | Select-Object -First 1)
+    $descCol = @(
+      $props |
+        Where-Object { $_.Name -imatch '^(description|comment|name)$' -or $_.Name -imatch 'description' } |
+        Select-Object -First 1
+    )
+    $desText = if ($desCol) { ("" + $row.($desCol.Name)).Trim() } else { '' }
+    $descText = if ($descCol) { ("" + $row.($descCol.Name)).Trim() } else { '' }
+    if ($descText -match '(?i)\bfiducial\b') { return $true }
+    return Test-DesignatorsAreOnlyFiducial -Tokens (Split-BomCsvDesignatorTokens -Text $desText)
+  } catch {
+    return $false
+  }
+}
+
 function Find-BomSheetHeaderRow {
   param(
     [Parameter(Mandatory)][object]$Sheet,
@@ -168,6 +261,54 @@ function Get-BomSheetDesignatorColumn {
   return -1
 }
 
+function Get-BomSheetItemNumberColumn {
+  param(
+    [Parameter(Mandatory)][object]$Sheet,
+    [int]$HeaderRow,
+    [int]$StartCol,
+    [int]$EndCol
+  )
+  $names = New-Object System.Collections.Generic.List[string]
+  $cols = New-Object System.Collections.Generic.List[int]
+  for ([int]$c = $StartCol; $c -le $EndCol; $c++) {
+    $h = ("" + $Sheet.Cells.Item($HeaderRow, $c).Value2).Trim()
+    [void]$names.Add($h)
+    [void]$cols.Add($c)
+  }
+  $picked = Select-BomItemNumberHeaderName -Headers @($names)
+  if (-not $picked) { return -1 }
+  for ($i = 0; $i -lt $names.Count; $i++) {
+    if ($names[$i] -eq $picked) { return $cols[$i] }
+  }
+  return -1
+}
+
+function Get-ExcelCellText {
+  param(
+    [Parameter(Mandatory)][object]$Sheet,
+    [int]$Row,
+    [int]$Col
+  )
+  if ($Col -lt 1) { return '' }
+  $raw = $Sheet.Cells.Item($Row, $Col).Value2
+  if ($null -eq $raw) { return '' }
+  return ("" + $raw).Trim()
+}
+
+function Test-ExcelRowIsExcludedMechanical {
+  param(
+    [Parameter(Mandatory)][object]$Sheet,
+    [int]$Row,
+    [int]$DesignatorCol,
+    [int]$ItemNumberCol
+  )
+  if ($ItemNumberCol -lt 1) { return $false }
+  $item = Get-ExcelCellText -Sheet $Sheet -Row $Row -Col $ItemNumberCol
+  $des = Get-ExcelCellText -Sheet $Sheet -Row $Row -Col $DesignatorCol
+  $tokens = Split-BomCsvDesignatorTokens -Text $des
+  return Test-BomLineIsExcludedMechanical -ItemNumber $item -DesignatorTokens $tokens
+}
+
 function Test-ExcelRowDesignatorsAreOnlyMhOrTp {
   param(
     [Parameter(Mandatory)][object]$Sheet,
@@ -178,6 +319,28 @@ function Test-ExcelRowDesignatorsAreOnlyMhOrTp {
   $raw = $Sheet.Cells.Item($Row, $DesignatorCol).Value2
   $text = if ($null -eq $raw) { '' } else { ("" + $raw).Trim() }
   return Test-DesignatorsAreOnlyMhOrTp -Tokens (Split-BomCsvDesignatorTokens -Text $text)
+}
+
+function Test-ExcelRowIsFiducial {
+  param(
+    [Parameter(Mandatory)][object]$Sheet,
+    [int]$Row,
+    [int]$DesignatorCol,
+    [int]$StartCol,
+    [int]$EndCol
+  )
+  $desText = ''
+  if ($DesignatorCol -ge 1) {
+    $rawDes = $Sheet.Cells.Item($Row, $DesignatorCol).Value2
+    $desText = if ($null -eq $rawDes) { '' } else { ("" + $rawDes).Trim() }
+  }
+  for ([int]$c = $StartCol; $c -le $EndCol; $c++) {
+    $raw = $Sheet.Cells.Item($Row, $c).Value2
+    if ($null -eq $raw) { continue }
+    $text = ("" + $raw).Trim()
+    if ($text -match '(?i)\bfiducial\b') { return $true }
+  }
+  return Test-DesignatorsAreOnlyFiducial -Tokens (Split-BomCsvDesignatorTokens -Text $desText)
 }
 
 function Assert-FirstSheetColumnCComplete {
@@ -217,17 +380,30 @@ function Assert-FirstSheetColumnCComplete {
   $headerRow = Find-BomSheetHeaderRow -Sheet $Sheet -StartRow $startRow -LastRow $effectiveLastRow `
     -StartCol $startCol -EndCol $endCol
   $designatorCol = -1
+  $itemNumberCol = -1
   if ($headerRow -ge 0) {
     $designatorCol = Get-BomSheetDesignatorColumn -Sheet $Sheet -HeaderRow $headerRow `
+      -StartCol $startCol -EndCol $endCol
+    $itemNumberCol = Get-BomSheetItemNumberColumn -Sheet $Sheet -HeaderRow $headerRow `
       -StartCol $startCol -EndCol $endCol
   }
 
   $skippedMhTp = 0
+  $skippedFiducial = 0
+  $skippedMechanical = 0
   for ([int]$r = $startRow; $r -le $effectiveLastRow; $r++) {
     if ($headerRow -ge 0) {
       if ($r -eq $headerRow) { continue }
       if ($r -gt $headerRow -and (Test-ExcelRowDesignatorsAreOnlyMhOrTp -Sheet $Sheet -Row $r -DesignatorCol $designatorCol)) {
         $skippedMhTp++
+        continue
+      }
+      if ($r -gt $headerRow -and (Test-ExcelRowIsFiducial -Sheet $Sheet -Row $r -DesignatorCol $designatorCol -StartCol $startCol -EndCol $endCol)) {
+        $skippedFiducial++
+        continue
+      }
+      if ($r -gt $headerRow -and (Test-ExcelRowIsExcludedMechanical -Sheet $Sheet -Row $r -DesignatorCol $designatorCol -ItemNumberCol $itemNumberCol)) {
+        $skippedMechanical++
         continue
       }
     }
@@ -239,6 +415,12 @@ function Assert-FirstSheetColumnCComplete {
   }
   if ($skippedMhTp -gt 0) {
     Write-Host ("  Note: column C check skipped for {0} row(s) with only MH# / TP# designators." -f $skippedMhTp)
+  }
+  if ($skippedFiducial -gt 0) {
+    Write-Host ("  Note: column C check skipped for {0} fiducial row(s)." -f $skippedFiducial)
+  }
+  if ($skippedMechanical -gt 0) {
+    Write-Host ("  Note: column C check skipped for {0} mechanical row(s) (ITEM NUMBER M00011, or blank ITEM NUMBER with only M# designators)." -f $skippedMechanical)
   }
 }
 
@@ -340,10 +522,44 @@ function Get-BomCsvDesignatorFieldFromDataLine {
   }
 }
 
+function Get-BomCsvHeaderNames {
+  param([Parameter(Mandatory)][string]$HeaderLine)
+  try {
+    $row = @($HeaderLine, $HeaderLine) | ConvertFrom-Csv | Select-Object -First 1
+    if (-not $row) { return @() }
+    return @($row.PSObject.Properties.Name)
+  } catch {
+    return @()
+  }
+}
+
+function Get-BomCsvNamedFieldFromDataLine {
+  param(
+    [Parameter(Mandatory)][string]$HeaderLine,
+    [Parameter(Mandatory)][string]$DataLine,
+    [Parameter(Mandatory)][string]$ColumnName
+  )
+  try {
+    $row = @($HeaderLine, $DataLine) | ConvertFrom-Csv | Select-Object -Last 1
+    if (-not $row) { return '' }
+    return ("" + $row.$ColumnName).Trim()
+  } catch {
+    return ''
+  }
+}
+
 $headerIdx = Find-BomCsvHeaderLineIndex -Lines $lines
 $beforeCount = $lines.Count
+$droppedMhTp = 0
+$droppedFiducial = 0
+$droppedM00011 = 0
+$droppedBlankMechanicalM = 0
 if ($headerIdx -ge 0) {
   $headerLine = $lines[$headerIdx]
+  $itemNumberHeader = Select-BomItemNumberHeaderName -Headers (Get-BomCsvHeaderNames -HeaderLine $headerLine)
+  if (-not $itemNumberHeader) {
+    Write-Host '  WARNING: No ITEM NUMBER column found; skipping M00011 and blank M# line filter.' -ForegroundColor DarkYellow
+  }
   $kept = New-Object System.Collections.Generic.List[string]
   for ($i = 0; $i -lt $lines.Count; $i++) {
     if ($i -le $headerIdx) {
@@ -352,16 +568,42 @@ if ($headerIdx -ge 0) {
     }
     $desField = Get-BomCsvDesignatorFieldFromDataLine -HeaderLine $headerLine -DataLine $lines[$i]
     $tokens = Split-BomCsvDesignatorTokens -Text $desField
-    if (Test-DesignatorsAreOnlyMhOrTp -Tokens $tokens) { continue }
+    if (Test-DesignatorsAreOnlyMhOrTp -Tokens $tokens) {
+      $droppedMhTp++
+      continue
+    }
+    if (Test-BomCsvLineIsFiducial -HeaderLine $headerLine -DataLine $lines[$i]) {
+      $droppedFiducial++
+      continue
+    }
+    if ($itemNumberHeader) {
+      $itemNumber = Get-BomCsvNamedFieldFromDataLine -HeaderLine $headerLine -DataLine $lines[$i] -ColumnName $itemNumberHeader
+      if (Test-BomItemNumberIsM00011 -ItemNumber $itemNumber) {
+        $droppedM00011++
+        continue
+      }
+      if ([string]::IsNullOrWhiteSpace($itemNumber) -and (Test-DesignatorsAreOnlyMechanicalM -Tokens $tokens)) {
+        $droppedBlankMechanicalM++
+        continue
+      }
+    }
     [void]$kept.Add($lines[$i])
   }
   $lines = @($kept)
 } else {
-  Write-Host '  WARNING: No Designator header row found; skipping MH#/TP# line filter.' -ForegroundColor DarkYellow
+  Write-Host '  WARNING: No Designator header row found; skipping MH#/TP# / fiducial / mechanical line filter.' -ForegroundColor DarkYellow
 }
-$dropped = $beforeCount - $lines.Count
-if ($dropped -gt 0) {
-  Write-Host ("  Dropped {0} line(s) with only MH# / TP# designators." -f $dropped)
+if ($droppedMhTp -gt 0) {
+  Write-Host ("  Dropped {0} line(s) with only MH# / TP# designators." -f $droppedMhTp)
+}
+if ($droppedFiducial -gt 0) {
+  Write-Host ("  Dropped {0} fiducial line(s)." -f $droppedFiducial)
+}
+if ($droppedM00011 -gt 0) {
+  Write-Host ("  Dropped {0} line(s) with ITEM NUMBER M00011." -f $droppedM00011)
+}
+if ($droppedBlankMechanicalM -gt 0) {
+  Write-Host ("  Dropped {0} line(s) with a blank ITEM NUMBER and only M# designators." -f $droppedBlankMechanicalM)
 }
 
 function Test-IsEffectivelyEmptyCsvLine {

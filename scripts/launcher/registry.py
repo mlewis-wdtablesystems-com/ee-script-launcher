@@ -131,6 +131,8 @@ class FunctionSpec:
     confirm_upload_prompt: bool = False
     # If true, launcher offers "Send Email without Schematic?" when script exits 13.
     missing_schematic_prompt: bool = False
+    # If true, launcher offers "Send Email without BOM CSV?" when script exits 15.
+    missing_bom_csv_prompt: bool = False
     # If true, launcher asks whether to send when no _DRAFT zip exists (script exits 14).
     missing_draft_files_prompt: bool = False
     # With discovery: "Load name & description" applies JSON `prefill` to same-named form fields.
@@ -139,6 +141,9 @@ class FunctionSpec:
     report_view_actions: bool = False
     # If true, non-checkbox fields render first; all checkboxes on the next row.
     checkboxes_on_subrow: bool = False
+    # If true, a passing run is stored in the production-release checked database.
+    # A failing run can still be added from the output report.
+    production_release_record: bool = False
 
     @property
     def has_file_field(self) -> bool:
@@ -215,6 +220,13 @@ def _allow_missing_schematic_args(v: dict[str, str]) -> list[str]:
     am = (v.get("allow_missing_schematic") or "").strip().lower()
     if am in ("1", "true", "yes", "on"):
         return ["-AllowMissingSchematic"]
+    return []
+
+
+def _allow_missing_bom_csv_args(v: dict[str, str]) -> list[str]:
+    am = (v.get("allow_missing_bom_csv") or "").strip().lower()
+    if am in ("1", "true", "yes", "on"):
+        return ["-AllowMissingBomCsv"]
     return []
 
 
@@ -566,6 +578,7 @@ FUNCTIONS: list[FunctionSpec] = [
         group="Arena PLM",
         icon="⭐",
         report_view_actions=True,
+        production_release_record=True,
         title="Check Ready for Production Release",
         description=(
             "Runs five steps for a PCBA part number and prints the full output of each "
@@ -1391,8 +1404,13 @@ FUNCTIONS: list[FunctionSpec] = [
             "On the PJM sheet (default sheet 2), checks each 01-PJM Part_Number against "
             "Arena (item description or name) and optional Name vs 03-Description General "
             "for 098-12/13 lines — same rules as the former Arena BOM export check. "
-            "When Create CSV is enabled, runs Convert BOM (Excel -> CSV) v2 after all "
-            "checks pass. If checks fail, you can still choose Proceed with CSV Creation."
+            "Fiducial lines (e.g. FM1/FM2 or description Fiducial) are skipped in checks "
+            "and removed from the CSV. Lines with item number M00011 are skipped and "
+            "removed the same way. Blank item numbers whose reference designators are "
+            "only mechanical M-parts (M2, M3, M4) are removed from the CSV. When Create CSV "
+            "is enabled, runs Convert BOM "
+            "(Excel -> CSV) v2 after checks pass. If checks fail, you can still choose "
+            "Proceed with CSV Creation."
         ),
         fields=[
             FieldSpec(
@@ -1515,8 +1533,10 @@ FUNCTIONS: list[FunctionSpec] = [
         title="Order boards from Simon",
         description=(
             "Draft an HTML Outlook email to Simon Graham for the bare-board part number "
-            "(Fabrication and Gerber zips, PFS pdf, and schematic pdf beside the .PrjPcb "
-            "or titled 'Schecmatics of …' under a PDF folder; builds zips first if missing). "
+            "(Fabrication and Gerber zips, PFS pdf, production BOM CSV, and schematic pdf "
+            "beside the .PrjPcb or titled 'Schecmatics of …' under a PDF folder; builds zips "
+            "first if missing). "
+            "If the BOM CSV has not been created, warns and asks before the draft is opened. "
             "If no schematic is found, offers Send Email without Schematic. "
             "Opens in New Outlook (olk.exe) when Classic COM is unavailable."
         ),
@@ -1549,6 +1569,7 @@ FUNCTIONS: list[FunctionSpec] = [
         ],
         background=False,
         missing_schematic_prompt=True,
+        missing_bom_csv_prompt=True,
         build_command=lambda v: _ps(
             SCRIPTS_DIR / "Order-BoardsFromSimon.ps1",
             "-PartNumber",
@@ -1560,20 +1581,24 @@ FUNCTIONS: list[FunctionSpec] = [
             "-Urgency",
             (v.get("urgency") or "unstated").strip(),
             *_allow_missing_schematic_args(v),
+            *_allow_missing_bom_csv_args(v),
         ),
     ),
     FunctionSpec(
         id="send_drafts_to_neel",
         group="Altium",
         icon="📨",
-        title="Send Drafts to Neel",
+        title="Send Drafts to NPI",
         description=(
-            "Draft an Outlook email to Neel "
-            "(nbhattacharya@wdtablesystems.com, CC sgraham@wdtablesystems.com and "
-            "eosullivan@wdtablesystems.com) with the newest Fabrication and "
+            "Draft an Outlook email to Jacques and Stephen "
+            "(jdekock@wdtablesystems.com and sgarciano@wdtablesystems.com, "
+            "CC sgraham@wdtablesystems.com, eosullivan@wdtablesystems.com, and "
+            "nbhattacharya@wdtablesystems.com) with the newest Fabrication and "
             "Pick & Place _DRAFT zips from the production folder, plus the schematic PDF "
             "when one is beside the .PrjPcb or titled 'Schematics of …' under a PDF folder. "
-            "If neither _DRAFT zip exists, asks whether to send anyway. "
+            "If the Fabrication _DRAFT zip is missing, runs Fabrication zip with Create Zip "
+            "and Upload to Arena as Draft first. "
+            "If neither _DRAFT zip exists after that, asks whether to send anyway. "
             "A missing schematic is a warning only and is left off the email. "
             "Opens in New Outlook (olk.exe) when Classic COM is unavailable."
         ),
@@ -1584,6 +1609,12 @@ FUNCTIONS: list[FunctionSpec] = [
                 placeholder="272-10-001 (PCBA or bare board)",
                 required=True,
             ),
+            FieldSpec(
+                name="description",
+                label="Description",
+                kind="textarea",
+                placeholder="e.g. Rev B - updated stackup",
+            ),
         ],
         background=False,
         missing_draft_files_prompt=True,
@@ -1591,6 +1622,8 @@ FUNCTIONS: list[FunctionSpec] = [
             SCRIPTS_DIR / "Send-DraftsToNeel.ps1",
             "-PartNumber",
             v["part_number"],
+            "-Description",
+            (v.get("description") or "").strip(),
             *_allow_missing_draft_files_args(v),
         ),
     ),
@@ -1978,9 +2011,9 @@ LAUNCHER_GROUP_SCRIPT_ORDER: dict[str, list[str]] = {
         "altium_copy_checklist_into_folder",
         "altium_fabrication_zip_workflow",
         "altium_gerber_zip_workflow",
+        "altium_bom_export_workflow",
         "order_boards_from_simon",
         "send_drafts_to_neel",
-        "altium_bom_export_workflow",
         "altium_pickplace_zip_workflow",
         "arena_sync_product_image",
     ],

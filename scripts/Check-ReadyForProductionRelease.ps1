@@ -87,9 +87,48 @@ function Invoke-ReleaseCheckStep {
   }
 
   return [pscustomobject]@{
-    Title    = $Title
-    ExitCode = $code
+    Title      = $Title
+    ExitCode   = $code
+    OutputText = $text
   }
+}
+
+function Get-PcbaRevisionNumbersFromCompareOutput {
+  param([string]$Text)
+  $found = @{
+    PartNumber = ''
+    Working    = ''
+    CheckedIn  = ''
+  }
+  if ([string]::IsNullOrWhiteSpace($Text)) { return $found }
+
+  $partMatch = [regex]::Match($Text, 'PCBA part:\s+(\S+)')
+  if ($partMatch.Success) { $found.PartNumber = $partMatch.Groups[1].Value.Trim() }
+
+  $blockMatch = [regex]::Match($Text, '(?s)=== PCBA:\s*\S+.*?(?=\r?\n=== |\z)')
+  if (-not $blockMatch.Success) { return $found }
+  $block = $blockMatch.Value
+
+  $working = [regex]::Match($block, 'Working rev:\s+number=(\S+)')
+  if ($working.Success -and $working.Groups[1].Value -ne '(none)') {
+    $found.Working = $working.Groups[1].Value
+  }
+  $checkedIn = [regex]::Match($block, 'Checked-in rev:\s+number=(\S+)')
+  if ($checkedIn.Success -and $checkedIn.Groups[1].Value -ne '(none)') {
+    $found.CheckedIn = $checkedIn.Groups[1].Value
+  }
+  return $found
+}
+
+function Write-ProductionReleaseRecord {
+  param(
+    [string]$PartNumber,
+    [string]$Revision
+  )
+  $pnJson = $PartNumber | ConvertTo-Json -Compress
+  $revJson = $Revision | ConvertTo-Json -Compress
+  [Console]::Out.WriteLine('---PRODUCTION-RELEASE-RECORD---')
+  [Console]::Out.WriteLine("{`"partNumber`":$pnJson,`"revision`":$revJson}")
 }
 
 $psBase = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File')
@@ -107,14 +146,32 @@ foreach ($step in @(
 }
 
 $failed = @($results | Where-Object { $null -ne $_.ExitCode -and $_.ExitCode -ne 0 })
+$compareStep = $results | Where-Object { $_.Title -eq 'Compare Working and Checked In Revision' } | Select-Object -First 1
+$revInfo = Get-PcbaRevisionNumbersFromCompareOutput -Text $(if ($compareStep) { "$($compareStep.OutputText)" } else { '' })
+$recordPart = if ($revInfo.PartNumber) { $revInfo.PartNumber } else { $pn }
+$allPassed = ($failed.Count -eq 0)
+$recordRev = $revInfo.Working
+if ([string]::IsNullOrWhiteSpace($recordRev)) {
+  $recordRev = $revInfo.CheckedIn
+}
+if ([string]::IsNullOrWhiteSpace($recordRev)) {
+  $joined = ($results | ForEach-Object { "$($_.OutputText)" }) -join "`n"
+  $arenaRev = [regex]::Match($joined, 'Arena checked-in rev number:\s+(\S+)')
+  if ($arenaRev.Success -and $arenaRev.Groups[1].Value -notin @('(none)', '<none>')) {
+    $recordRev = $arenaRev.Groups[1].Value
+  }
+}
+
 Write-Host ''
-if ($failed.Count -gt 0) {
+if (-not $allPassed) {
   Write-ScriptResultLines ("=== Summary: {0} of {1} checks failed ===" -f $failed.Count, $results.Count)
   foreach ($step in $failed) {
     Write-ScriptResultLines ("  - {0} (exit {1})" -f $step.Title, $step.ExitCode)
   }
+  Write-ProductionReleaseRecord -PartNumber $recordPart -Revision $recordRev
   exit 1
 }
 
 Write-ScriptResultLines '=== All checks passed ==='
+Write-ProductionReleaseRecord -PartNumber $recordPart -Revision $recordRev
 exit 0

@@ -11,7 +11,10 @@
   4. Attaches the schematic PDF from the main design folder: either the PDF next to the
      newest *.PrjPcb (same base name, excluding Archive), or a PDF under a "PDF" subfolder
      titled "Schecmatics of ..." / "Schematics of ...".
-  5. Opens a draft Outlook message to sgraham@wdtablesystems.com
+  5. Attaches the production BOM CSV (the .csv saved beside the newest BOM .xlsx/.xls under
+     the production BOM folder). If that CSV has not been created, warns and stops before
+     the Outlook draft is created unless -AllowMissingBomCsv is set.
+  6. Opens a draft Outlook message to sgraham@wdtablesystems.com
      (CC: bthakkar@wdtablesystems.com, rohit.maurya@wdtablesystems.com,
       gahamad@wdtablesystems.com, sks@wdtablesystems.com).
 
@@ -35,6 +38,10 @@
 .PARAMETER AllowMissingSchematic
   If set, draft the email without a schematic PDF when none is found.
   The launcher uses this after "Send Email without Schematic?".
+
+.PARAMETER AllowMissingBomCsv
+  If set, draft the email without the production BOM CSV when it has not been created.
+  The launcher uses this after "Send Email without BOM CSV?".
 #>
 param(
   [Parameter(Mandatory = $true)] [string]$PartNumber,
@@ -44,7 +51,9 @@ param(
   [ValidateSet('high', 'low', 'unstated')]
   [string]$Urgency,
   [Parameter(Mandatory = $false)]
-  [switch]$AllowMissingSchematic
+  [switch]$AllowMissingSchematic,
+  [Parameter(Mandatory = $false)]
+  [switch]$AllowMissingBomCsv
 )
 
 # Outlook COM requires an STA thread; the launcher invokes PowerShell without -STA.
@@ -57,6 +66,7 @@ if ([Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA') {
     '-Urgency', $Urgency
   )
   if ($AllowMissingSchematic) { $staArgs += '-AllowMissingSchematic' }
+  if ($AllowMissingBomCsv) { $staArgs += '-AllowMissingBomCsv' }
   & powershell.exe @staArgs
   exit $LASTEXITCODE
 }
@@ -352,6 +362,50 @@ function Get-SchematicPdfBesidePrjPcb {
   return $null
 }
 
+function Find-ProductionBomCsv {
+  param(
+    [string]$ProdDocDir,
+    [string]$DesignDir
+  )
+  $script:BomCsvLookupError = $null
+  $searchDirs = @(
+    $(if ($ProdDocDir) { Join-Path $ProdDocDir 'BOM' }),
+    $ProdDocDir,
+    $DesignDir
+  ) | Where-Object { $_ -and (Test-Path -LiteralPath $_ -PathType Container) } |
+    Select-Object -Unique
+
+  if (@($searchDirs).Count -eq 0) {
+    $script:BomCsvLookupError = 'BOM CSV has not been created. No production or design folder was available to search.'
+    return $null
+  }
+
+  foreach ($dir in $searchDirs) {
+    $excels = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Extension -ieq '.xlsx' -or $_.Extension -ieq '.xls' })
+    if ($excels.Count -eq 0) { continue }
+    $xlsx = $excels | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1
+    $csvPath = Join-Path $xlsx.DirectoryName ([IO.Path]::GetFileNameWithoutExtension($xlsx.Name) + '.csv')
+    if (Test-Path -LiteralPath $csvPath -PathType Leaf) {
+      return $csvPath
+    }
+    $script:BomCsvLookupError = "BOM CSV has not been created. Expected `"$csvPath`" beside `"$($xlsx.Name)`". Run BOM export check and CSV first."
+    return $null
+  }
+
+  foreach ($dir in $searchDirs) {
+    $csvs = @(Get-ChildItem -LiteralPath $dir -File -ErrorAction SilentlyContinue |
+      Where-Object { $_.Extension -ieq '.csv' })
+    if ($csvs.Count -gt 0) {
+      return ($csvs | Sort-Object LastWriteTimeUtc -Descending | Select-Object -First 1).FullName
+    }
+  }
+
+  $listed = @($searchDirs) -join ', '
+  $script:BomCsvLookupError = "BOM CSV has not been created. No BOM .xlsx/.xls or .csv was found in: $listed."
+  return $null
+}
+
 function Get-PfsPdfPath {
   param([string]$ProdDocDir)
   $pfsDir = Join-Path $ProdDocDir 'PFS'
@@ -426,6 +480,7 @@ function Get-MimeTypeForPath {
   switch ([IO.Path]::GetExtension($Path).ToLowerInvariant()) {
     '.pdf' { return 'application/pdf' }
     '.zip' { return 'application/zip' }
+    '.csv' { return 'text/csv' }
     default { return 'application/octet-stream' }
   }
 }
@@ -580,6 +635,25 @@ if ([string]::IsNullOrWhiteSpace($designDir)) {
   throw 'ResolveJson did not return targetDir or partDir (needed for schematic PDF).'
 }
 
+$bomCsv = Find-ProductionBomCsv -ProdDocDir $prodDocDir -DesignDir $designDir
+if (-not $bomCsv) {
+  $bomCsvReason = if ($script:BomCsvLookupError) {
+    $script:BomCsvLookupError
+  } else {
+    'BOM CSV has not been created.'
+  }
+  Write-Host "  $bomCsvReason"
+  if (-not $AllowMissingBomCsv) {
+    Write-Host '---MISSING-BOM-CSV-PROMPT---'
+    [pscustomobject]@{
+      missingBomCsv = $true
+      message       = $bomCsvReason
+    } | ConvertTo-Json -Compress
+    exit 15
+  }
+  Write-Host 'WARNING: Drafting email without BOM CSV.'
+}
+
 Write-Host ''
 Write-Host '=== Attachments ==='
 $fabricationZip = Ensure-FabricationZipForOrderBoard `
@@ -628,6 +702,11 @@ if ($schematicPdf) {
 } else {
   Write-Host '  Schematic pdf:              (none)'
 }
+if ($bomCsv) {
+  Write-Host "  BOM csv:                    $bomCsv"
+} else {
+  Write-Host '  BOM csv:                    (none)'
+}
 
 Ensure-AltiumZip -PartLookup $pn -OpenMode GerberZip -ZipPath $gerberZip -Label 'Gerber zip'
 Write-Host "  Using PFS pdf: $pfsPdf"
@@ -635,6 +714,11 @@ if ($schematicPdf) {
   Write-Host "  Using schematic pdf: $schematicPdf"
 } else {
   Write-Host '  Sending without schematic pdf'
+}
+if ($bomCsv) {
+  Write-Host "  Using BOM csv: $bomCsv"
+} else {
+  Write-Host '  Sending without BOM csv'
 }
 
 $bodyLines = New-OrderBoardBodyLines `
@@ -647,6 +731,7 @@ $htmlBody = ConvertTo-OrderBoardHtmlBody -Lines $bodyLines
 
 $attachmentPaths = @($fabricationZip, $gerberZip, $pfsPdf)
 if ($schematicPdf) { $attachmentPaths += $schematicPdf }
+if ($bomCsv) { $attachmentPaths += $bomCsv }
 
 Open-OrderBoardOutlookDraft `
   -To 'sgraham@wdtablesystems.com' `
