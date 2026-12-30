@@ -28,6 +28,18 @@ Open the URL shown in the console (default http://127.0.0.1:8765).
 
 Starting the launcher again stops any prior instance on that port (use `run.ps1 -NoForce` to keep an existing server).
 
+This repository is the only working copy of the launcher.
+
+## Team copy (no Python)
+
+```text
+powershell -ExecutionPolicy Bypass -File scripts\launcher\build_exe.ps1
+```
+
+That writes `dist\EE-Assistant\` and `dist\EE-Assistant.zip`. Share the zip. Each person unzips it, copies `arena.env.example` to `arena.env`, fills in their Arena login, and double-clicks `EE-Assistant.exe`.
+
+Altium MCP cards still need a `wdts-altium-mcp` folder (with its own `.venv`) next to the exe, or `WDTS_ALTIUM_MCP_DIR` set to that folder.
+
 ## Version control
 
 This repository uses **git**. Make focused commits with clear messages after each completed change. Do not commit secrets, `.env` files, virtualenvs, logs, or large generated CSV/xlsx exports.

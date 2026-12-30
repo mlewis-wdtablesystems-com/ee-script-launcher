@@ -37,6 +37,10 @@ canvases/node_modules/
 # Altium MCP (separate git repo under wdts-altium-mcp/)
 wdts-altium-mcp/
 
+# Executable build output
+build/
+dist/
+
 # OS
 Thumbs.db
 Desktop.ini

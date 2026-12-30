@@ -31,9 +31,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal
 
+import paths
 
-SCRIPTS_DIR = Path(__file__).resolve().parent.parent
-WDTS_MCP_DIR = SCRIPTS_DIR.parent / "wdts-altium-mcp"
+SCRIPTS_DIR = paths.scripts_dir()
+WDTS_MCP_DIR = paths.wdts_mcp_dir()
 ALTIUM_BOM_TO_CSV = Path(
     r"C:\Users\mlewis\OneDrive - Walker Digital\Documents\Convert_BOM_to_CSV.ps1"
 )

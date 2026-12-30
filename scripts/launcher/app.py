@@ -10,6 +10,7 @@ Add new scripts in registry.py.
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,10 +24,13 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 from pydantic import BaseModel
 
+import paths
 import production_checked_db
 import registry
 
-HERE = Path(__file__).resolve().parent
+paths.load_arena_env()
+
+HERE = paths.resource_dir()
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 
 app = FastAPI(title="Electronics Engineering Assistant", docs_url="/api/docs", redoc_url=None)
@@ -476,7 +480,76 @@ def _quote_for_display(s: str) -> str:
     return s
 
 
+def _stop_listeners(port: int) -> None:
+    """Free the launcher port so a second double-click replaces the first."""
+    if os.name != "nt":
+        return
+    try:
+        listed = subprocess.run(
+            ["netstat", "-ano", "-p", "tcp"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            check=False,
+        )
+    except Exception as exc:
+        print(f"Could not check port {port}: {exc}")
+        return
+    pattern = re.compile(rf":{port}\s+.*LISTENING\s+(\d+)\s*$", re.IGNORECASE)
+    pids: set[int] = set()
+    for line in listed.stdout.splitlines():
+        match = pattern.search(line.strip())
+        if not match:
+            continue
+        pid = int(match.group(1))
+        if pid and pid != os.getpid():
+            pids.add(pid)
+    for pid in pids:
+        print(f"Stopping previous launcher (PID {pid})")
+        subprocess.run(
+            ["taskkill", "/PID", str(pid), "/F"],
+            capture_output=True,
+            check=False,
+        )
+
+
+def _open_browser_when_ready(url: str) -> None:
+    import threading
+    import time
+    import urllib.request
+    import webbrowser
+
+    def _wait() -> None:
+        for _ in range(80):
+            try:
+                urllib.request.urlopen(url, timeout=0.3)
+                webbrowser.open(url)
+                return
+            except Exception:
+                time.sleep(0.15)
+
+    threading.Thread(target=_wait, daemon=True).start()
+
+
 if __name__ == "__main__":
     import uvicorn
 
-    uvicorn.run(app, host="127.0.0.1", port=8765, log_level="info")
+    host = os.environ.get("HOST", "127.0.0.1")
+    port = int(os.environ.get("PORT", "8765"))
+    if paths.frozen():
+        scripts = paths.scripts_dir()
+        if not scripts.is_dir():
+            print(f"Missing scripts folder: {scripts}")
+            print("Keep the scripts folder in the same folder as EE-Assistant.exe.")
+            raise SystemExit(1)
+        _stop_listeners(port)
+        open_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
+        open_url = f"http://{open_host}:{port}"
+        _open_browser_when_ready(open_url)
+        print(f"EE Assistant: {open_url}")
+        print("Leave this window open while you use it. Close it to quit.")
+        env_file = paths.arena_env_file()
+        if not env_file.is_file() and not os.environ.get("ARENA_EMAIL"):
+            print(f"Arena login is not set. Copy arena.env.example to {env_file.name} beside the exe.")
+    uvicorn.run(app, host=host, port=port, log_level="info")

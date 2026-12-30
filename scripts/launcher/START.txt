@@ -1,0 +1,11 @@
+Electronics Engineering Assistant
+
+1. Copy arena.env.example to arena.env (same folder as this file).
+2. Put your Arena email and password in arena.env.
+3. Double-click EE-Assistant.exe.
+4. Your browser opens at http://127.0.0.1:8765. Leave the console window open while you use it.
+5. Close the console window to quit.
+
+Windows may say the publisher is unknown the first time you open it. Choose More info, then Run anyway.
+
+Altium MCP cards also need a wdts-altium-mcp folder (with its .venv) placed next to EE-Assistant.exe. Set WDTS_ALTIUM_MCP_DIR if that folder lives somewhere else.
