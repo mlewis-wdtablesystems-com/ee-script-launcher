@@ -33,7 +33,7 @@ paths.load_arena_env()
 HERE = paths.resource_dir()
 templates = Jinja2Templates(directory=str(HERE / "templates"))
 
-app = FastAPI(title="Electronics Engineering Assistant", docs_url="/api/docs", redoc_url=None)
+app = FastAPI(title=paths.product_name(), docs_url="/api/docs", redoc_url=None)
 app.mount("/static", StaticFiles(directory=str(HERE / "static")), name="static")
 
 
@@ -41,6 +41,8 @@ def _serializable_functions() -> list[dict]:
     out: list[dict] = []
     for fn in registry.FUNCTIONS:
         if getattr(fn, "hidden", False):
+            continue
+        if paths.lite() and fn.id not in registry.LITE_VISIBLE_IDS:
             continue
         out.append(
             {
@@ -130,6 +132,7 @@ async def index(request: Request) -> HTMLResponse:
         request,
         "index.html",
         {
+            "product_name": paths.product_name(),
             "groups": _grouped_functions(),
             "arena_status": _arena_status(),
             "workspaces": _workspaces(),
@@ -532,7 +535,7 @@ def _open_browser_when_ready(url: str) -> None:
     threading.Thread(target=_wait, daemon=True).start()
 
 
-if __name__ == "__main__":
+def main() -> None:
     import uvicorn
 
     host = os.environ.get("HOST", "127.0.0.1")
@@ -541,15 +544,18 @@ if __name__ == "__main__":
         scripts = paths.scripts_dir()
         if not scripts.is_dir():
             print(f"Missing scripts folder: {scripts}")
-            print("Keep the scripts folder in the same folder as EE-Assistant.exe.")
+            print("Keep the scripts folder in the same folder as the executable.")
             raise SystemExit(1)
         _stop_listeners(port)
         open_host = "127.0.0.1" if host in ("0.0.0.0", "::") else host
         open_url = f"http://{open_host}:{port}"
         _open_browser_when_ready(open_url)
-        print(f"EE Assistant: {open_url}")
+        print(f"{paths.product_name()}: {open_url}")
         print("Leave this window open while you use it. Close it to quit.")
-        env_file = paths.arena_env_file()
-        if not env_file.is_file() and not os.environ.get("ARENA_EMAIL"):
-            print(f"Arena login is not set. Copy arena.env.example to {env_file.name} beside the exe.")
+        if not os.environ.get("ARENA_EMAIL"):
+            print(f"Arena login is not set. Copy arena.env.example to {paths.arena_env_file().name} beside the executable.")
     uvicorn.run(app, host=host, port=port, log_level="info")
+
+
+if __name__ == "__main__":
+    main()

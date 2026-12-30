@@ -11,6 +11,20 @@ def frozen() -> bool:
     return bool(getattr(sys, "frozen", False))
 
 
+def edition() -> str:
+    return os.environ.get("EE_ASSISTANT_EDITION", "full").strip().lower() or "full"
+
+
+def lite() -> bool:
+    return os.environ.get("EE_ASSISTANT_LITE") == "1" or edition() == "lite"
+
+
+def product_name() -> str:
+    if lite():
+        return "Electronics Engineering Assistant Lite"
+    return "Electronics Engineering Assistant"
+
+
 def install_dir() -> Path:
     """Folder the user launched: beside the exe, or scripts/launcher in dev."""
     if frozen():

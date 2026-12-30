@@ -389,7 +389,7 @@ function Find-ProductionBomCsv {
     if (Test-Path -LiteralPath $csvPath -PathType Leaf) {
       return $csvPath
     }
-    $script:BomCsvLookupError = "BOM CSV has not been created. Expected `"$csvPath`" beside `"$($xlsx.Name)`". Run BOM export check and CSV first."
+    $script:BomCsvLookupError = "BOM CSV has not been created. Expected `"$csvPath`" beside `"$($xlsx.Name)`". Run BOM - Check Export and Create CSV first."
     return $null
   }
 

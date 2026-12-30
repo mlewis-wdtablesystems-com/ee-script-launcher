@@ -1,0 +1,15 @@
+Electronics Engineering Assistant Lite
+
+Double-click "Electronics Engineering Assistant Lite.exe".
+
+Your browser opens at http://127.0.0.1:8765. Leave the console window open while you use it, and close that window to quit.
+
+The Arena login is already filled in. To use a different login, edit arena.env in this folder and start the program again.
+
+Windows may say the publisher is unknown the first time you open it. Choose More info, then Run anyway.
+
+Cards:
+- Open Altium part folder
+- Open Altium .PrjPcb project
+- BOM - Check Export and Create CSV
+- Check Pick and Place File with Arena BOM

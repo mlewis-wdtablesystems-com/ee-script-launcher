@@ -27,11 +27,25 @@ That avoids quoting issues entirely.
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Callable, Literal
 
 import paths
+
+LITE_VISIBLE_IDS = frozenset({
+    "altium_open_explorer",
+    "altium_open_prjpcb",
+    "altium_bom_export_workflow",
+    "arena_check_pick_place_with_bom",
+})
+# CSV creation after a failed BOM check calls this hidden card.
+LITE_RUNNABLE_IDS = LITE_VISIBLE_IDS | {"convert_bom_to_csv_auto"}
+
+
+def lite_mode() -> bool:
+    return os.environ.get("EE_ASSISTANT_LITE") == "1"
 
 SCRIPTS_DIR = paths.scripts_dir()
 WDTS_MCP_DIR = paths.wdts_mcp_dir()
@@ -1162,7 +1176,7 @@ FUNCTIONS: list[FunctionSpec] = [
         description=(
             "Legacy manual path: diff an Arena BOM CSV file against an Altium "
             "BOM xlsx (pick sheet). Prefer 'Compare Arena vs Altium BOM v2' or "
-            "'BOM export check and CSV' on the Altium tab for part-number-driven flows."
+            "'BOM - Check Export and Create CSV' on the Altium tab for part-number-driven flows."
         ),
         fields=[
             FieldSpec(
@@ -1400,7 +1414,7 @@ FUNCTIONS: list[FunctionSpec] = [
         group="Altium",
         icon="✅",
         report_view_actions=True,
-        title="BOM export check and CSV",
+        title="BOM - Check Export and Create CSV",
         description=(
             "On the PJM sheet (default sheet 2), checks each 01-PJM Part_Number against "
             "Arena (item description or name) and optional Name vs 03-Description General "
@@ -1793,7 +1807,7 @@ FUNCTIONS: list[FunctionSpec] = [
         icon="🍑",
         hidden=True,
         title="Convert BOM (Excel -> CSV) v2",
-        description="(Superseded by BOM export check and CSV card.)",
+        description="(Superseded by BOM - Check Export and Create CSV card.)",
         fields=[
             FieldSpec(
                 name="part_number",
@@ -1815,7 +1829,7 @@ FUNCTIONS: list[FunctionSpec] = [
         description=(
             "Upload a multi-sheet Excel library workbook: on each sheet, the 01-PJM Part_Number "
             "column is the key and 03-Description General (or the same fallback description columns "
-            "as 'BOM export check and CSV') is compared to the Arena item description "
+            "as 'BOM - Check Export and Create CSV') is compared to the Arena item description "
             "(when set, else item name) using "
             "the same spec-aware checks (voltage, current, footprint, passive values, etc.). "
             "Produces a new workbook with the same sheet names and order; each sheet lists only "
@@ -2066,6 +2080,8 @@ def sort_launcher_group(group: str, functions: list[dict]) -> list[dict]:
 
 
 def find(function_id: str) -> FunctionSpec | None:
+    if lite_mode() and function_id not in LITE_RUNNABLE_IDS:
+        return None
     for fn in FUNCTIONS:
         if fn.id == function_id:
             return fn

@@ -10,6 +10,9 @@ venv/
 .env
 .env.*
 !.env.example
+arena.env
+scripts/launcher/lite_credentials.py
+scripts/launcher/lite.arena.env
 
 # Cursor / IDE session noise (not product source)
 agent-transcripts/
@@ -27,6 +30,7 @@ scripts/*.xlsx
 scripts/launcher/.venv/
 scripts/launcher/.installed
 scripts/launcher/backup/
+scripts/launcher/lite_credentials.py
 
 # Cursor canvas SDK stubs (not part of the launcher)
 canvases/node_modules/
